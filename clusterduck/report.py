@@ -1,0 +1,1048 @@
+"""Charts, HTML report and CSV output."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import html
+import io
+import math
+import os
+import uuid
+import warnings
+from dataclasses import dataclass
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.collections import LineCollection
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.patches import Circle, Polygon
+from matplotlib.ticker import FuncFormatter, MultipleLocator
+
+from . import chartdata
+from .chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, worst_run
+from .files import VIEWS, Layers, apply_view
+from .flight import STATUS
+from .montecarlo import correlation, nominal_ignition
+from .weather import describe, model_name, run_profiles
+
+BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
+CATEGORICAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+INK, MUTED, GRID, AXIS, CRITICAL = "#191919", "#666666", "#e7e7e7", "#c2c2c2", "#dc3c3d"
+AMBER = "#f2a600"
+SPEED_SHADES = {"transonic": AMBER, "supersonic": CRITICAL}  # background colours by speed
+
+plt.rcParams.update({
+    "figure.facecolor": "white", "axes.facecolor": "white", "savefig.facecolor": "white",
+    "font.family": "sans-serif", "font.sans-serif": ["Segoe UI", "Helvetica", "Arial", "DejaVu Sans"],
+    "font.size": 9.5, "text.color": INK, "axes.labelcolor": MUTED, "axes.edgecolor": AXIS,
+    "xtick.color": MUTED, "ytick.color": MUTED, "axes.grid": True, "grid.color": GRID,
+    "grid.linewidth": 0.8, "axes.spines.top": False, "axes.spines.right": False,
+    "axes.titlesize": 10.5, "axes.titleweight": "semibold", "axes.titlelocation": "left",
+    "legend.frameon": False,
+})
+
+
+def _rail_shade(ax, data, spread=True):
+    """Grey background while the launch rail is holding the rocket's attitude."""
+    exits = data.random_exits()
+    exits = exits[np.isfinite(exits)]
+    if not len(exits):
+        return
+    if not spread:
+        ax.axvspan(0, np.median(exits), color=INK, alpha=0.11, lw=0,
+                   label="held by the rail (median run)")
+        return
+    early, late = np.percentile(exits, [5, 95])
+    ax.axvspan(0, early, color=INK, alpha=0.11, lw=0, label="held by the rail")
+    ax.axvspan(early, max(late, early), color=INK, alpha=0.045, lw=0,
+               label="runs leaving the rail (5th to 95th percentile)")
+
+
+def _spans(times, flags):
+    """(start, end) of each stretch of time where flags holds."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], flags.astype(np.int8), [0]])))
+    return [(times[i], times[min(j, len(times) - 1)]) for i, j in zip(edges[::2], edges[1::2])]
+
+
+def _speed_shade(ax, data, t_end, layers, worst_only=False):
+    """Amber background where the rocket is transonic and red where it is supersonic."""
+    sel = data.times <= t_end
+    for regime, color in SPEED_SHADES.items():
+        if not getattr(layers, regime):
+            continue
+        some, half, worst = (getattr(data, f"{regime}_{kind}") for kind in ("some", "half", "worst"))
+        if worst_only:
+            kinds = ((worst, 0.17, f"{regime} (this run)"),)
+        else:
+            kinds = ((half, 0.17, f"{regime} (half the runs or more)"),
+                     (some & ~half, 0.08, f"{regime} (some runs)"))
+        for flags, alpha, label in kinds:
+            for number, (start, end) in enumerate(_spans(data.times[sel], flags[sel])):
+                ax.axvspan(start, end, color=color, alpha=alpha, lw=0,
+                           label=label if not number else "_nolegend_")
+
+
+def _band(ax, data, key, t_end, layers):
+    """The spread over the random runs and the median, nominal and worst runs, as the layers ask.
+
+    Returns the upper edge of the spread, for panels whose axis it caps: the 95th percentile
+    while the min to max band is shown (so that narrowing the other band does not zoom in),
+    else the top of the percentile band, and nothing when there is no band.
+    """
+    if layers.rail:
+        _rail_shade(ax, data, layers.rail_spread)
+    _speed_shade(ax, data, t_end, layers)
+    sel = data.times <= t_end
+    t = data.times[sel]
+    low, high = layers.band_low, 100 - layers.band_low
+    if layers.min_max:
+        ax.fill_between(t, data.band(key, 0)[sel], data.band(key, 100)[sel], color=BLUE,
+                        alpha=0.10, lw=0, label="all runs (min to max)")
+    if layers.band:
+        ax.fill_between(t, data.band(key, low)[sel], data.band(key, high)[sel], color=BLUE,
+                        alpha=0.28, lw=0, label=f"{low}th to {high}th percentile")
+    if layers.median:
+        ax.plot(t, data.band(key, 50)[sel], color=BLUE, lw=1.8, label="median run")
+    if layers.nominal:
+        ax.plot(t, data.nominal[key][sel], color=ORANGE, lw=1.6, label="no scatter (nominal)")
+    if layers.worst:
+        ax.plot(t, data.worst[key][sel], color=AQUA, lw=1.4,
+                label=f"worst run (#{data.worst_number})")
+    ax.set_xlim(0, t_end)
+    if layers.min_max:
+        return data.band(key, 95)[sel]
+    return data.band(key, high)[sel] if layers.band else np.empty(0)
+
+
+def _robust_top(ax, values, floor=None):
+    values = np.asarray(values)[np.isfinite(values)]
+    if len(values):
+        top = float(values.max()) * 1.25
+        if floor is not None:
+            top = max(top, floor)
+        if top > 0:
+            ax.set_ylim(top=top)
+
+
+def _legend_top(fig, ax, y=1.0):
+    handles, labels = ax.get_legend_handles_labels()
+    if not handles:
+        return
+    columns = min(len(labels), 5 if len(labels) > 8 else 4)
+    fig.legend(handles, labels, loc="upper center", ncol=columns, bbox_to_anchor=(0.5, y))
+
+
+# --- figures -----------------------------------------------------------------
+
+def figure_layout(vehicle):
+    rocket = vehicle.rocket
+    summary = vehicle.static_summary()
+    fig, (side, rear) = plt.subplots(1, 2, figsize=(12, 4.2), gridspec_kw={"width_ratios": [2.6, 1]})
+    for seg in rocket.segments:
+        x = seg.x + seg.xs
+        side.fill_between(x, -seg.rs, seg.rs, color="#eef1f5", lw=0)
+        side.plot(x, seg.rs, color=INK, lw=0.9)
+        side.plot(x, -seg.rs, color=INK, lw=0.9)
+        for end, k in ((seg.x, 0), (seg.x + seg.length, -1)):
+            side.plot([end, end], [-seg.rs[k], seg.rs[k]], color=MUTED, lw=0.6)
+    for fins in rocket.fins:
+        for sign in (1, -1):
+            pts = np.column_stack([fins.x_root + fins.points[:, 0],
+                                   sign * (fins.body_radius + fins.points[:, 1])])
+            side.add_patch(Polygon(pts, closed=True, facecolor="#d5dbe3", edgecolor=INK, lw=0.9))
+    for i in range(vehicle.n_motors):
+        x1 = vehicle.x_nozzle[i]
+        x0 = x1 - vehicle.motor_length[i]
+        y, r = vehicle.y[i], vehicle.motor_radius[i]
+        side.add_patch(Polygon([(x0, y - r), (x1, y - r), (x1, y + r), (x0, y + r)], closed=True,
+                               facecolor=CATEGORICAL[i % 8], alpha=0.35, edgecolor=CATEGORICAL[i % 8]))
+    for label, value, color, marker in (("CG at liftoff", summary["liftoff"]["cg"], INK, "o"),
+                                        ("CG at burnout", summary["burnout"]["cg"], MUTED, "s"),
+                                        ("CP (low angle)", summary["liftoff"]["cp"], CRITICAL, "D")):
+        side.plot([value], [0], marker=marker, ms=9, color=color, ls="none", label=label, zorder=5)
+    side.set_aspect("equal", adjustable="datalim")
+    side.set_xlabel("distance from nose tip (m)")
+    side.set_title("Rocket as read from the design (side view)")
+    side.legend(loc="upper left", ncol=3)
+
+    _draw_motor_face(rear, Face.of(vehicle), label=True)
+    rear.set_title("Motor cluster (rear view)")
+    fig.tight_layout()
+    return fig
+
+
+def _draw_motor_face(ax, face, label=False):
+    ax.add_patch(Circle((0, 0), face.radius * 1000, fill=False, color=INK, lw=1))
+    for i in range(face.n_motors):
+        pos = (face.y[i] * 1000, face.z[i] * 1000)
+        ax.add_patch(Circle(pos, face.motor_radius[i] * 1000, fill=True, facecolor="#f4f5f7",
+                            edgecolor=MUTED, lw=0.9, zorder=1))
+        if label:
+            ax.annotate(f"{i + 1}", pos, ha="center", va="center", fontsize=11, color=INK, zorder=3)
+    limit = max(face.radius, face.diameter / 2) * 1000 * 1.08
+    ax.set_xlim(-limit, limit)
+    ax.set_ylim(-limit, limit)
+    ax.set_aspect("equal")
+    ax.set_xlabel("y (mm)")
+    ax.set_ylabel("z (mm)")
+
+
+def figure_thrust(data, layers=Layers()):
+    t_end = data.boost_end
+    motors = layers.single_runs  # one run's motors are not median data
+    fig, axes = plt.subplots(1, 2 if motors else 1, figsize=(12, 4.0), squeeze=False)
+    axes = axes[0]
+    _band(axes[0], data, "thrust", t_end, layers)
+    if axes[0].get_legend_handles_labels()[0]:
+        axes[0].legend(fontsize=8)
+    axes[0].set_title("Total cluster thrust")
+    axes[0].set_ylabel("thrust (N)")
+
+    if motors:
+        t = np.arange(len(data.motor_thrust)) * data.motor_dt
+        _speed_shade(axes[1], data, t_end, layers, worst_only=True)
+        for j in range(data.face.n_motors):
+            failed = "" if data.motor_lit[j] else " (did not light)"
+            axes[1].plot(t, data.motor_thrust[:, j], color=CATEGORICAL[j % 8], lw=1.3,
+                         label=f"motor {j + 1}{failed}")
+        axes[1].set_xlim(0, t_end)
+        axes[1].set_title(f"Individual motors, worst run (#{data.worst_number})")
+        axes[1].set_ylabel("thrust (N)")
+        axes[1].legend(ncol=2)
+    for ax in axes:
+        ax.set_xlabel("time since first ignition (s)")
+    fig.tight_layout()
+    return fig
+
+
+def figure_cot(data, layers=Layers()):
+    worst = data.worst_number
+    t_end = data.boost_end
+    sel = data.times <= t_end
+    fig = plt.figure(figsize=(12, 9.4))
+    grid = fig.add_gridspec(3, 2, width_ratios=[1.25, 1], hspace=0.42, wspace=0.22, top=0.92)
+    face = fig.add_subplot(grid[:, 0])
+    _draw_motor_face(face, data.face)
+    t = data.times[sel]
+    exits = np.nan_to_num(data.exit_time, nan=np.inf)
+    release = np.searchsorted(t, exits)  # first sample after leaving the rail
+    paths = []
+    if layers.single_runs:
+        y, z, shown = data.path_y, data.path_z, release[data.path_runs]
+        held = [np.column_stack([y[i, :k + 1], z[i, :k + 1]]) for i, k in enumerate(shown)]
+        free = [np.column_stack([y[i, k:], z[i, k:]]) for i, k in enumerate(shown)]
+        for lines, color in ((held, "#8a8a8a"), (free, BLUE)):
+            face.add_collection(LineCollection(lines, colors=color, linewidths=0.7, alpha=0.22,
+                                               zorder=2))
+        face.plot([], [], color="#8a8a8a", lw=1.2, label="runs, held by the rail")
+        face.plot([], [], color=BLUE, lw=1.2, label="runs, after release")
+        cg_y, cg_z, whose = data.nominal["cg_y"][sel], data.nominal["cg_z"][sel], "nominal"
+    else:
+        leaving = np.searchsorted(t, np.median(exits[1:] if len(exits) > 1 else exits))
+        if layers.median:
+            paths.append((data.centres["cot_y"][sel], data.centres["cot_z"][sel], leaving,
+                          BLUE, "median", 4))
+        cg_y, cg_z, whose = data.centres["cg_y"][sel], data.centres["cg_z"][sel], "median"
+    if layers.worst:
+        paths.append((data.worst["cot_y"][sel], data.worst["cot_z"][sel], release[worst], AQUA,
+                      f"worst run (#{worst})", 3))
+    if layers.nominal:
+        paths.append((data.nominal["cot_y"][sel], data.nominal["cot_z"][sel], release[0], ORANGE,
+                      "nominal", 4))
+    for path_y, path_z, k, color, label, z_order in paths:
+        face.plot(path_y[:k + 1], path_z[:k + 1], color=color, lw=1.2, ls=":", zorder=z_order)
+        face.plot(path_y[k:], path_z[k:], color=color, lw=1.5, zorder=z_order, label=label)
+    face.plot(cg_y, cg_z, color=INK, marker="+", ms=12, mew=1.6, ls="none", zorder=5,
+              label=f"CG, {whose}")
+    face.set_title("Path of the centre of thrust (rear view)")
+    face.legend(loc="upper center", bbox_to_anchor=(0.5, -0.09), ncol=2)
+
+    panels = (("cot_offset", "Centre of thrust to CG, lateral distance", "mm"),
+              ("moment", "Off-axis thrust moment about the CG", "N m"),
+              ("trim", "Angle of attack that moment would trim to", "deg"))
+    for row, (key, title, unit) in enumerate(panels):
+        ax = fig.add_subplot(grid[row, 1])
+        top = _band(ax, data, key, t_end, layers)
+        ax.set_title(title)
+        ax.set_ylabel(unit)
+        ax.set_ylim(bottom=0)
+        if key == "trim":
+            _robust_top(ax, top, floor=data.aoa_limit)
+            ax.set_xlabel("time since first ignition (s)")
+        if row == 0:
+            handles = ax.get_legend_handles_labels()
+    if len(handles[0]) > 9:  # too tall to sit over the panels: use the room above the rear view
+        fig.legend(*handles, loc="upper left", ncol=1, bbox_to_anchor=(0.1, 0.998), fontsize=8)
+    elif handles[0]:
+        fig.legend(*handles, loc="upper right", ncol=3, bbox_to_anchor=(0.94, 0.998), fontsize=8)
+    return fig
+
+
+def figure_snapshots(vehicle, study):
+    burn = float(study.info["burn_end"][0])
+    leave = float(np.nan_to_num(study.info["exit_time"][0], nan=0.25))
+    times = [0.10, leave, leave + 0.15, 0.5 * burn, 0.97 * burn]
+    times = sorted({round(min(max(v, 0.01), study.times[-1]), 2) for v in times})
+    exits = np.nan_to_num(study.info["exit_time"][1:], nan=np.inf)
+    fig, axes = plt.subplots(1, len(times), figsize=(2.6 * len(times), 3.3), squeeze=False)
+    for ax, when in zip(axes[0], times):
+        k = int(np.argmin(np.abs(study.times - when)))
+        _draw_motor_face(ax, Face.of(vehicle))
+        y, z = study.records["cot_y"][1:, k], study.records["cot_z"][1:, k]
+        held = exits > study.times[k]
+        ax.scatter(y[held], z[held], s=12, color="#8a8a8a", alpha=0.55, lw=0, zorder=2)
+        ax.scatter(y[~held], z[~held], s=12, color=BLUE, alpha=0.45, lw=0, zorder=2)
+        ax.scatter(study.records["cot_y"][0, k], study.records["cot_z"][0, k], s=45, color=ORANGE,
+                   edgecolor="white", zorder=3)
+        share = 100 * held.mean() if len(held) else 0
+        ax.set_title(f"t = {study.times[k]:.2f} s  ({share:.0f} % on rail)", fontsize=9.5)
+        if ax is not axes[0][0]:
+            ax.set_ylabel("")
+    fig.suptitle("Where the centre of thrust is at fixed instants "
+                 "(grey: still held by the rail, blue: free, orange: nominal)",
+                 x=0.01, ha="left", fontsize=10.5, fontweight="semibold")
+    fig.tight_layout()
+    return fig
+
+
+def figure_flight(data, t_end, title, layers=Layers()):
+    fig, axes = plt.subplots(4, 2, figsize=(12, 12.5), sharex=True)
+    panels = (("aoa", "Angle of attack", "deg"), ("tilt", "Tilt of the rocket from vertical", "deg"),
+              ("margin", "Static stability margin", "calibres"), ("zeta", "Pitch damping ratio", "-"),
+              ("rate", "Pitch / yaw rate", "deg/s"), ("speed", "Airspeed", "m/s"),
+              ("altitude", "Altitude", "m"), ("cp_x", "Centre of pressure from nose tip", "m"))
+    for ax, (key, name, unit) in zip(axes.flat, panels):
+        top = _band(ax, data, key, t_end, layers)
+        ax.set_title(name)
+        ax.set_ylabel(unit)
+        # limit lines are only made invisible when switched off, so that the axes stay put
+        if key == "aoa":
+            ax.axhline(data.aoa_limit, color=CRITICAL, lw=1, ls="--", visible=layers.limits)
+            ax.annotate(f"limit {data.aoa_limit:g} deg", (t_end, data.aoa_limit), ha="right",
+                        va="bottom", color=CRITICAL, fontsize=8, visible=layers.limits)
+            ax.set_ylim(bottom=0)
+        if key == "margin":
+            for level, text in ((1.0, "1 calibre"), (0.0, "neutral")):
+                ax.axhline(level, color=CRITICAL, lw=1, ls="--" if level else "-",
+                           visible=layers.limits)
+                ax.annotate(text, (t_end, level), ha="right", va="bottom", color=CRITICAL,
+                            fontsize=8, visible=layers.limits)
+        if key == "zeta":
+            _robust_top(ax, top)
+            ax.set_ylim(bottom=0)
+        if key == "cp_x":
+            sel = data.times <= t_end
+            if layers.single_runs:
+                cg, whose = data.nominal["cg_x"][sel], "nominal"
+            else:
+                cg, whose = data.centres["cg_x"][sel], "median"
+            ax.plot(data.times[sel], cg, color=INK, lw=1.2, ls=":")
+            ax.annotate(f"dotted: CG ({whose})", (t_end, cg[np.isfinite(cg)][-1]),
+                        xytext=(-2, -12), textcoords="offset points", ha="right",
+                        color=MUTED, fontsize=8)
+            ax.invert_yaxis()
+    for ax in axes[-1]:
+        ax.set_xlabel("time since first ignition (s)")
+    three_rows = len(axes[0][0].get_legend_handles_labels()[1]) > 10  # of legend, above the panels
+    fig.tight_layout(rect=(0, 0, 1, 0.925 if three_rows else 0.94))
+    fig.suptitle(title, x=0.01, y=0.996, ha="left", fontsize=12, fontweight="semibold")
+    _legend_top(fig, axes[0][0], y=0.98)
+    return fig
+
+
+def figure_distributions(study, view="all"):
+    m = study.metrics
+    items = (("max_aoa_boost", "Largest angle of attack during boost", "deg"),
+             ("exit_speed", "Speed leaving the launch rail", "m/s"),
+             ("min_margin", "Lowest static margin in flight", "calibres"),
+             ("burnout_tilt", "Tilt from vertical at burnout", "deg"),
+             ("apogee", "Apogee", "m"),
+             ("drift", "Horizontal distance at apogee", "m"))
+    fig, axes = plt.subplots(2, 3, figsize=(12, 6.4))
+    for ax, (key, title, unit) in zip(axes.flat, items):
+        values = m[key][1:]
+        values = values[np.isfinite(values)]
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel(unit)
+        ax.set_ylabel("runs")
+        if not len(values):
+            continue
+        ax.hist(values, bins=30, color=BLUE, edgecolor="white", linewidth=0.8)
+        if view == "median_only":
+            ax.axvline(np.median(values), color=INK, lw=2, label="median")
+        elif np.isfinite(m[key][0]):
+            ax.axvline(m[key][0], color=ORANGE, lw=2, label="nominal")
+        if view not in ("without_percentiles", "median_only"):
+            low_is_bad = key in ("exit_speed", "min_margin", "apogee")
+            q = 5 if low_is_bad else 95
+            ax.axvline(np.percentile(values, q), color=INK, lw=1.2, ls="--",
+                       label=f"{q}th percentile")
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=8)
+    fig.tight_layout()
+    return fig
+
+
+def figure_sensitivity(study):
+    m = study.metrics
+    mc = slice(1, None)
+    inputs = (("ignition_spread", "ignition spread"), ("angular_impulse", "off-axis angular impulse"),
+              ("release_cot_offset", "thrust offset at release"), ("failed_motors", "motors not lit"),
+              ("impulse_imbalance", "impulse mismatch"), ("burn_imbalance", "burn-time mismatch"),
+              ("wind_speed", "wind speed"))
+    outputs = (("max_aoa_boost", "max AoA\n(boost)"), ("burnout_tilt", "tilt at\nburnout"),
+               ("min_margin", "lowest\nmargin"), ("exit_speed", "rail exit\nspeed"),
+               ("apogee", "apogee"), ("drift", "drift"))
+    table = np.array([[correlation(m[i][mc], m[o][mc]) for o, _ in outputs] for i, _ in inputs])
+    keep = np.isfinite(table).any(axis=1)
+    table = table[keep]
+    names = [label for (_, label), k in zip(inputs, keep) if k]
+
+    fig = plt.figure(figsize=(12, 8.2))
+    grid = fig.add_gridspec(2, 2, height_ratios=[1, 1.05], hspace=0.42, wspace=0.24)
+    spread = m["ignition_spread"][mc] * 1000
+    failed = m["failed_motors"][mc] > 0
+    for col, (key, xdata, xlabel, ylabel, title) in enumerate((
+            ("max_aoa_boost", spread, "time between first and last ignition (ms)", "deg",
+             "Ignition spread vs largest angle of attack"),
+            ("burnout_tilt", m["angular_impulse"][mc], "off-axis angular impulse after the rail (N m s)",
+             "deg", "Off-axis twisting vs tilt at burnout"))):
+        ax = fig.add_subplot(grid[0, col])
+        y = m[key][mc]
+        ax.scatter(xdata[~failed], y[~failed], s=16, color=BLUE, alpha=0.6, lw=0, label="all motors lit")
+        if failed.any():
+            ax.scatter(xdata[failed], y[failed], s=18, color=ORANGE, marker="^", alpha=0.75, lw=0,
+                       label="a motor failed")
+            ax.legend()
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+
+    ax = fig.add_subplot(grid[1, :])
+    ax.set_title("What drives what (rank correlation: -1 to +1)")
+    ax.grid(False)
+    if len(table):
+        cmap = LinearSegmentedColormap.from_list("div", ["#257de0", "#efefef", "#ec4647"])
+        ax.imshow(np.nan_to_num(table), cmap=cmap, vmin=-1, vmax=1, aspect="auto")
+        for r in range(table.shape[0]):
+            for c in range(table.shape[1]):
+                value = table[r, c]
+                ax.text(c, r, "-" if not np.isfinite(value) else f"{value:+.2f}", ha="center",
+                        va="center", color=INK, fontsize=9)
+        ax.set_xticks(range(len(outputs)), [label for _, label in outputs])
+        ax.set_yticks(range(len(names)), names)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+    return fig
+
+
+def figure_apogee_map(study):
+    fig, ax = plt.subplots(figsize=(6.4, 5.6))
+    east, north = study.info["end_east"], study.info["end_north"]
+    good = np.isin(study.info["status"], (1, 2))
+    mc = good.copy()
+    mc[0] = False
+    ax.scatter(east[mc], north[mc], s=18, color=BLUE, alpha=0.55, lw=0, label="Monte Carlo runs")
+    if good[0]:
+        ax.scatter(east[0], north[0], s=80, color=ORANGE, edgecolor="white", label="nominal", zorder=3)
+    ax.scatter(0, 0, s=90, marker="+", color=INK, linewidths=2, label="launch pad")
+    ax.set_aspect("equal", adjustable="datalim")
+    ax.set_xlabel("east of pad (m)")
+    ax.set_ylabel("north of pad (m)")
+    ax.set_title("Position under apogee")
+    ax.legend()
+    fig.tight_layout()
+    return fig
+
+
+def _spread_rows(ax, labels, series, unit, title, view="all"):
+    for row, values in enumerate(series):
+        values = values[np.isfinite(values)]
+        if not len(values):
+            continue
+        p5, p25, p50, p75, p95 = np.percentile(values, [5, 25, 50, 75, 95])
+        if view != "median_only":
+            ax.barh(row, p75 - p25, left=p25, height=0.44, color=BLUE, alpha=0.35)
+        ax.plot([p50, p50], [row - 0.22, row + 0.22], color=BLUE, lw=2.5)
+        if view not in ("without_percentiles", "median_only"):
+            ax.plot([p5, p95], [row, row], color=BLUE, lw=1.5)
+            label = f"p95 {p95:.0f}" if abs(p95) >= 1000 else f"p95 {p95:.3g}"  # not 1.66e+03
+            ax.annotate(label, (p95, row), xytext=(4, 6), textcoords="offset points",
+                        fontsize=8, color=MUTED)
+    ax.set_yticks(range(len(labels)), labels)
+    ax.set_ylim(len(labels) - 0.5, -0.5)
+    ax.set_title(title, fontsize=10)
+    ax.set_xlabel(unit)
+    ax.use_sticky_edges = False  # else the lowest bar is drawn flush against the edge
+    ax.margins(x=0.14)
+
+
+def figure_breakdown(study, variants, view="all"):
+    cases = [(label, other) for label, other in variants] + [("Everything together", study)]
+    labels = [c[0] for c in cases]
+    items = (("max_aoa_boost", "Largest angle of attack in boost", "deg"),
+             ("release_cot_offset", "Thrust offset from CG, first 0.5 s off the rail", "mm"),
+             ("peak_moment", "Largest off-axis thrust moment after release", "N m"),
+             ("exit_speed", "Speed leaving the rail", "m/s"),
+             ("burnout_tilt", "Tilt at burnout", "deg"), ("apogee", "Apogee", "m"))
+    fig, axes = plt.subplots(3, 2, figsize=(12, 2.4 + 1.8 * len(cases)), sharey=True)
+    for ax, (key, title, unit) in zip(axes.flat, items):
+        _spread_rows(ax, labels, [c[1].metrics[key][1:] for c in cases], unit, title, view)
+    what = {"without_percentiles": "bar: middle half, tick: median", "median_only": "tick: median"}
+    fig.suptitle("Which source of scatter matters "
+                 f"({what.get(view, 'bar: middle half, line: 5th to 95th percentile')})",
+                 x=0.01, ha="left", fontsize=10.5, fontweight="semibold")
+    fig.tight_layout()
+    return fig
+
+
+def figure_sweep(study, results, view="all"):
+    sigma = np.array([r[0] for r in results]) * 1000
+    curves = [(50, BLUE, "median")]
+    if view not in ("without_percentiles", "median_only"):
+        curves.append((95, ORANGE, "95th percentile"))
+    items = (("max_aoa_boost", "Largest angle of attack in boost", "deg"),
+             ("burnout_tilt", "Tilt at burnout", "deg"),
+             ("peak_moment", "Largest thrust moment off the rail", "N m"))
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.7))
+    for ax, (key, title, unit) in zip(axes, items):
+        for q, color, label in curves:
+            values = []
+            for _, run in results:
+                v = run.metrics[key][1:]
+                v = v[np.isfinite(v)]
+                values.append(np.percentile(v, q) if len(v) else np.nan)
+            ax.plot(sigma, values, color=color, lw=2, marker="o", ms=6, label=label)
+        ax.set_title(title, fontsize=10)
+        ax.set_ylabel(unit)
+        ax.set_ylim(bottom=0)
+    share = [100 * unacceptable(run)[1:].mean() for _, run in results]
+    axes[3].plot(sigma, share, color=BLUE, lw=2, marker="o", ms=6)
+    axes[3].set_title("Runs over the limit or failed", fontsize=10)
+    axes[3].set_ylabel("%")
+    axes[3].set_ylim(bottom=0)
+    for ax in axes:
+        ax.set_xlabel("ignition scatter (ms)")
+    axes[0].legend()
+    fig.tight_layout()
+    return fig
+
+
+def figure_worst(data, layers=Layers()):
+    worst = data.worst_number
+    t_end = data.boost_end
+    sel = data.times <= t_end
+    t = data.times[sel]
+    run = {key: values[sel] for key, values in data.worst.items()}
+    fig, axes = plt.subplots(2, 2, figsize=(12, 6.6), sharex=True)
+    for key, color, label in (("cot_y", BLUE, "centre of thrust y"), ("cot_z", ORANGE, "centre of thrust z")):
+        axes[0][0].plot(t, run[key], color=color, lw=1.4, label=label)
+    axes[0][0].set_title("Centre of thrust")
+    axes[0][0].set_ylabel("mm")
+    axes[0][1].plot(t, run["moment_y"], color=BLUE, lw=1.4, label="about body y")
+    axes[0][1].plot(t, run["moment_z"], color=ORANGE, lw=1.4, label="about body z")
+    axes[0][1].set_title("Thrust moment about the CG")
+    axes[0][1].set_ylabel("N m")
+    axes[1][0].plot(t, run["aoa"], color=BLUE, lw=1.6, label="angle of attack")
+    axes[1][0].plot(t, run["trim"], color=ORANGE, lw=1.2, label="thrust-driven trim angle")
+    _robust_top(axes[1][0], run["aoa"], floor=data.aoa_limit)
+    axes[1][0].set_ylim(bottom=0)
+    axes[1][0].set_title("Angle of attack")
+    axes[1][0].set_ylabel("deg")
+    axes[1][1].plot(t, run["margin"], color=BLUE, lw=1.6, label="this run")
+    axes[1][1].plot(t, data.nominal["margin"][sel], color=ORANGE, lw=1.2, label="nominal")
+    axes[1][1].set_title("Static margin")
+    axes[1][1].set_ylabel("calibres")
+    leave = data.exit_time[worst]
+    for ax in axes.flat:
+        if layers.rail and np.isfinite(leave):
+            ax.axvspan(0, leave, color=INK, alpha=0.11, lw=0, label="held by the rail")
+        _speed_shade(ax, data, t_end, layers, worst_only=True)
+        ax.legend(fontsize=8)
+        ax.set_xlim(0, t_end)
+    for ax in axes[1]:
+        ax.set_xlabel("time since first ignition (s)")
+    fig.tight_layout()
+    return fig
+
+
+# --- the weather flown --------------------------------------------------------
+
+def _unwrapped(degrees):
+    """A line of compass bearings without jumps at north; gaps (calm air) stay gaps."""
+    out = np.array(degrees, float)
+    known = np.isfinite(out)
+    out[known] = np.unwrap(out[known], period=360)
+    return out
+
+
+def _bearing_lines(nominal, runs):
+    """The nominal run's bearing and the 5th, 50th and 95th percentile over runs (heights, runs),
+    in degrees that carry on past north instead of jumping."""
+    angle = np.radians(runs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a height that is calm in every run
+        centre = np.degrees(np.arctan2(np.nanmean(np.sin(angle), axis=1),
+                                       np.nanmean(np.cos(angle), axis=1)))
+        away = (runs - centre[:, None] + 180) % 360 - 180
+        low, middle, high = np.nanpercentile(away, [5, 50, 95], axis=1)
+    median = _unwrapped(centre + middle)
+    known = median[np.isfinite(median)]
+    if known.size:  # start between 0 and 360
+        median -= 360 * np.floor(known[0] / 360)
+    nominal = _unwrapped(nominal)
+    gap = nominal - median
+    if np.isfinite(gap).any():  # draw both on the same turn of the compass
+        nominal -= 360 * np.round(np.nanmedian(gap) / 360)
+    return nominal, np.stack([median + low - middle, median, median + high - middle])
+
+
+@dataclass
+class WeatherSpread:
+    """What the weather chart is drawn from."""
+
+    heights: np.ndarray  # m above the site
+    lines: dict          # "speed", "direction", "temperature" -> (nominal, (p5, median, p95))
+    apogee: float | None  # median over the random runs, m
+
+    @classmethod
+    def of(cls, study):
+        s = study.settings
+        apogee = study.metrics["apogee"]
+        reached = apogee[np.isfinite(apogee)]
+        top = max(1.1 * float(reached.max()), 50.0) if reached.size else 50.0
+        heights = np.linspace(0.0, top, 241)
+        if s.weather.name == "multilayer":  # keep the corners at the levels sharp
+            ground = s.altitude if s.weather.altitude_ref == "msl" else 0.0
+            corners = np.array([level.altitude - ground for level in s.weather.levels])
+            heights = np.union1d(heights, corners[(corners > 0) & (corners < top)])
+        speed, bearing, temperature = run_profiles(s, study.inputs, heights)
+        random = slice(1, None) if speed.shape[1] > 1 else slice(None)
+
+        def spread(values):
+            return values[:, 0], np.percentile(values[:, random], [5, 50, 95], axis=1)
+
+        flights = apogee[random][np.isfinite(apogee[random])]
+        return cls(heights, {"speed": spread(speed),
+                             "direction": _bearing_lines(bearing[:, 0], bearing[:, random]),
+                             "temperature": spread(temperature - 273.15)},
+                   float(np.median(flights)) if flights.size else None)
+
+    @property
+    def varies(self):
+        """Whether the random runs differ in their mean weather at all."""
+        return any(np.nanmax(np.abs(np.nan_to_num(band[2] - band[0]))) > 1e-6
+                   for _, band in self.lines.values())
+
+    def explanation(self):
+        text = ("The wind and air temperature over height above the launch site: the nominal run, "
+                "the median over the random runs and their 5th to 95th percentile. These are the "
+                "mean values; gusts are left out. Direction is where the wind blows from. The "
+                "horizontal dashed line is the median apogee.")
+        if not self.varies:
+            text += (" Every random run flies the same mean weather here, so there is no spread; "
+                     "wind speed or direction scatter, or an ensemble, gives one.")
+        return text
+
+
+def figure_weather(spread, view="all"):
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4.8), sharey=True)
+    panels = (("speed", "Wind speed", "m/s"),
+              ("direction", "Wind direction (blowing from)", "deg (0 N, 90 E, 180 S, 270 W)"),
+              ("temperature", "Air temperature", "deg C"))
+    for ax, (key, title, unit) in zip(axes, panels):
+        nominal, (low, median, high) = spread.lines[key]
+        drawn = [median]
+        if view == "all" and spread.varies:
+            ax.fill_betweenx(spread.heights, low, high, color=BLUE, alpha=0.28, lw=0,
+                             label="5th to 95th percentile")
+            drawn += [low, high]
+        ax.plot(median, spread.heights, color=BLUE, lw=2.6, label="median run")
+        if view != "median_only":  # dashed, so that the median shows where the two coincide
+            ax.plot(nominal, spread.heights, color=ORANGE, lw=1.6, ls=(0, (5, 3)),
+                    label="no scatter (nominal)")
+            drawn.append(nominal)
+        if spread.apogee is not None:
+            ax.axhline(spread.apogee, color=INK, lw=1, ls="--",
+                       label=f"median apogee ({spread.apogee:.0f} m)")
+        ax.set_title(title)
+        ax.set_xlabel(unit)
+        values = np.concatenate(drawn)
+        values = values[np.isfinite(values)]
+        if not values.size:
+            ax.text(0.5, 0.5, "calm: no direction", transform=ax.transAxes, ha="center",
+                    color=MUTED)
+            ax.set_xticks([])
+            continue
+        if key == "speed":  # a calm line is kept clear of the axis it would hide behind
+            ax.set_xlim(0 if values.max() > 0 else -0.05, max(1.1 * values.max(), 1.0))
+        else:  # never zoom in so far that a steady value looks like a swing
+            middle = (values.min() + values.max()) / 2
+            half = max(0.56 * (values.max() - values.min()), 20.0 if key == "direction" else 2.0)
+            ax.set_xlim(middle - half, middle + half)
+        if key == "direction":
+            step = next((s for s in (10, 15, 30, 45, 90) if 2 * half / s <= 6), 180)
+            ax.xaxis.set_major_locator(MultipleLocator(step))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v % 360:.0f}"))
+    axes[0].set_ylim(0, spread.heights[-1])
+    axes[0].set_ylabel("height above the launch site (m)")
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    _legend_top(fig, axes[0])
+    return fig
+
+
+def draw_time_chart(name, data, layers=Layers()):
+    """One of the charts over time (a key of files.CONTROLS), showing what the layers ask for."""
+    if name == "thrust":
+        return figure_thrust(data, layers)
+    if name == "centre_of_thrust":
+        return figure_cot(data, layers)
+    if name == "flight_boost":
+        return figure_flight(data, data.boost_end, "Boost phase", layers)
+    if name == "flight_ascent":
+        return figure_flight(data, float(data.times[-1]), "Ascent to apogee", layers)
+    if name == "worst_run":
+        return figure_worst(data, layers)
+    raise ValueError(f"'{name}' is not a chart over time")
+
+
+# --- headline numbers --------------------------------------------------------
+
+def unacceptable(study):
+    """Runs that exceed the angle-of-attack limit or do not reach a normal apogee."""
+    aoa = np.nan_to_num(study.metrics["max_aoa_boost"], nan=0.0)
+    return (aoa > study.settings.aoa_limit) | (study.metrics["status"] != 1)
+
+
+def single_motor_check(vehicle):
+    """Thrust-to-weight if only one motor lights, over the first 0.5 s of its burn."""
+    mass = vehicle.static_summary()["liftoff"]["mass"]
+    worst = None
+    for curve in vehicle.curves:
+        t = np.linspace(0, min(0.5, curve.burn_time), 200)
+        ratio = float(np.interp(t, curve.t, curve.f).mean()) / (mass * 9.80665)
+        worst = ratio if worst is None else min(worst, ratio)
+    return worst
+
+
+def headline(vehicle, study):
+    s, m = study.settings, study.metrics
+    mc = slice(1, None)
+
+    def pct(key, q):
+        v = m[key][mc]
+        v = v[np.isfinite(v)]
+        return float(np.percentile(v, q)) if len(v) else math.nan
+
+    status = m["status"][mc]
+    exit_lit = m["exit_lit"][mc]
+    commanded = int(nominal_ignition(vehicle)[1].sum())
+    travel = s.rail_travel if s.rail_travel is not None else vehicle.guided_travel(s.rail_length)
+    over = 100 * np.mean(np.nan_to_num(m["max_aoa_boost"][mc]) > s.aoa_limit)
+    rows = [
+        ("Time held by the rail, median", f"{pct('exit_time', 50):.2f} s",
+         f"{travel:.2f} m of travel, nominal {m['exit_time'][0]:.2f} s"),
+        ("Largest angle of attack in boost, 95th percentile",
+         f"{pct('max_aoa_boost', 95):.1f} deg", f"after release, nominal {m['max_aoa_boost'][0]:.1f} deg"),
+        (f"Runs over {s.aoa_limit:g} deg angle of attack",
+         "<1 %" if 0 < over < 1 else f"{over:.0f} %", "during boost"),
+        ("Thrust offset from CG, first 0.5 s free, 95th pct",
+         f"{pct('release_cot_offset', 95):.1f} mm", f"nominal {m['release_cot_offset'][0]:.1f} mm"),
+        ("Largest off-axis thrust moment after release, p95",
+         f"{pct('peak_moment', 95):.2f} N m",
+         f"on the rail {pct('rail_moment', 95):.2f} N m, which the rail absorbs"),
+        ("Lowest static margin, 5th percentile", f"{pct('min_margin', 5):.2f} cal",
+         f"nominal {m['min_margin'][0]:.2f} cal"),
+        ("Speed off the rail, 5th percentile", f"{pct('exit_speed', 5):.1f} m/s",
+         f"nominal {m['exit_speed'][0]:.1f} m/s"),
+        ("All motors burning at rail exit",
+         f"{100 * np.mean(exit_lit == commanded):.0f} %", f"of runs ({commanded} motors)"),
+        ("Tilt at burnout, 95th percentile", f"{pct('burnout_tilt', 95):.1f} deg",
+         f"nominal {m['burnout_tilt'][0]:.1f} deg"),
+        ("Apogee, median", f"{pct('apogee', 50):.0f} m",
+         f"5th-95th {pct('apogee', 5):.0f}-{pct('apogee', 95):.0f} m, nominal {m['apogee'][0]:.0f} m"),
+        ("Failed flights", f"{100 * np.mean(status != 1):.1f} %",
+         f"{np.sum(status == 4)} stayed on rail, {np.sum(status == 2)} arced over under thrust, "
+         f"{np.sum(status == 3)} hit ground, {np.sum(status == 0)} timed out"),
+    ]
+    if vehicle.n_motors > 1:
+        ratio = single_motor_check(vehicle)
+        rows.append(("Thrust-to-weight on a single motor", f"{ratio:.1f}",
+                     "can leave the pad alone" if ratio > 1 else "cannot lift off alone"))
+    return rows
+
+
+# --- files -------------------------------------------------------------------
+
+def write_csv(path, vehicle, study):
+    m, inp = study.metrics, study.inputs
+    metric_names = [k for k in m if k != "status"]
+    header = ["run", "status"] + metric_names
+    for j in range(vehicle.n_motors):
+        header += [f"motor{j + 1}_ignition_s", f"motor{j + 1}_impulse_scale",
+                   f"motor{j + 1}_burn_scale", f"motor{j + 1}_misalign_y_deg",
+                   f"motor{j + 1}_misalign_z_deg"]
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(header)
+        for i in range(len(m["status"])):
+            row = [i, STATUS[int(m["status"][i])]]
+            row += [f"{m[k][i]:.6g}" if np.isfinite(m[k][i]) else "" for k in metric_names]
+            for j in range(vehicle.n_motors):
+                row += [f"{inp.ignition[i, j]:.4f}" if inp.lit[i, j] else "failed",
+                        f"{inp.impulse_scale[i, j]:.4f}", f"{inp.burn_scale[i, j]:.4f}",
+                        f"{math.degrees(inp.misalign_y[i, j]):.4f}",
+                        f"{math.degrees(inp.misalign_z[i, j]):.4f}"]
+            writer.writerow(row)
+
+
+def rocket_rows(vehicle):
+    summary = vehicle.static_summary()
+    delay, commanded = nominal_ignition(vehicle)
+    info = [("Design", vehicle.rocket.name),
+            ("Motor configuration", vehicle.rocket.config_name or vehicle.rocket.config_id or "-"),
+            ("Length / diameter", f"{vehicle.length:.3f} m / {vehicle.diameter * 1000:.1f} mm"),
+            ("Mass source", vehicle.mass_source),
+            ("Launch guide", f"aft lug / rail button sits {vehicle.guide_setback * 1000:.0f} mm above "
+             "the tail, which shortens the guided travel by that much"
+             if vehicle.rocket.guides else "none in the design")]
+    for label in ("liftoff", "burnout"):
+        s = summary[label]
+        info.append((f"At {label}", f"mass {s['mass'] * 1000:.0f} g, CG {s['cg'] * 1000:.0f} mm, "
+                     f"CP {s['cp'] * 1000:.0f} mm, margin {s['margin']:.2f} cal"))
+    motors = []
+    for i, (slot, curve) in enumerate(zip(vehicle.rocket.slots, vehicle.curves)):
+        when = f"{delay[i]:.2f} s" if commanded[i] else "never"
+        motors.append((str(i + 1), curve.designation, slot.mount_name,
+                       f"{slot.y * 1000:+.1f}, {slot.z * 1000:+.1f}",
+                       f"{curve.total_impulse:.1f} N s", f"{curve.burn_time:.2f} s", when, curve.source))
+    return info, motors
+
+
+def png_bytes(fig):
+    """The figure as the picture a report holds; the figure is closed."""
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", dpi=125, bbox_inches="tight")
+    plt.close(fig)
+    return buffer.getvalue()
+
+
+def _png(fig, folder, name):
+    data = png_bytes(fig)
+    with open(os.path.join(folder, name + ".png"), "wb") as handle:
+        handle.write(data)
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _table(rows, header=None):
+    out = ["<table>"]
+    if header:
+        out.append("<tr>" + "".join(f"<th>{html.escape(str(c))}</th>" for c in header) + "</tr>")
+    for row in rows:
+        out.append("<tr>" + "".join(f"<td>{html.escape(str(c))}</td>" for c in row) + "</tr>")
+    out.append("</table>")
+    return "".join(out)
+
+
+STYLE = """
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#191919;background:#f9f9f9;margin:0}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:24px;margin:0 0 4px} h2{font-size:18px;margin:36px 0 6px}
+p{color:#555;line-height:1.5;max-width:820px;margin:6px 0 12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin-top:18px}
+.tile{background:#fff;border:1px solid rgba(11,11,11,.1);border-radius:8px;padding:12px 14px}
+.tile .k{font-size:12px;color:#666}.tile .v{font-size:25px;margin:4px 0}.tile .n{font-size:12px;color:#666}
+img{width:100%;background:#fff;border:1px solid rgba(11,11,11,.1);border-radius:8px;margin:6px 0 14px}
+img.small{max-width:640px;display:block}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;background:#fff;font-size:13px;font-variant-numeric:tabular-nums}
+td,th{border:1px solid #e7e7e7;padding:5px 10px;text-align:left}th{color:#666;font-weight:600}
+.warn{background:#fff6e0;border:1px solid #fbb315;border-radius:8px;padding:10px 16px;margin-top:16px}
+.menu{position:sticky;top:0;z-index:2;background:#fff;border-bottom:1px solid #ddd;padding:8px 20px;
+font-size:14px}
+.menu select{font:inherit;margin:0 12px 0 8px;padding:2px 6px}
+.menu span{color:#666;font-size:13px}
+img.other{display:none}
+body:has(#view option[value=without_percentiles]:checked) img.has-without_percentiles,
+body:has(#view option[value=without_worst]:checked) img.has-without_worst,
+body:has(#view option[value=median_only]:checked) img.has-median_only{display:none}
+body:has(#view option[value=without_percentiles]:checked) img.without_percentiles,
+body:has(#view option[value=without_worst]:checked) img.without_worst,
+body:has(#view option[value=median_only]:checked) img.median_only{display:block}
+"""
+
+# which choices of the display menu make a difference to a chart
+BANDS = ("without_percentiles", "without_worst", "median_only")  # spread over time, worst run
+PERCENTILES = ("without_percentiles", "median_only")             # percentiles, but no worst run
+
+
+WEATHER_LIMITS = {
+    "basic": "The wind is the same at every height and the air is the standard atmosphere.",
+    "multilayer": "The wind follows the levels given and is held beyond the lowest and highest, "
+                  "with turbulence as OpenRocket generates it.",
+    "advanced": "The wind and air follow one profile over height for the whole flight (one of "
+                "the members, for an ensemble); it does not change with time or distance "
+                "downrange, and a forecast can be wrong.",
+}
+
+
+def _setting_rows(s):
+    """The settings table: the weather in words, without the settings it does not use."""
+    skip = {"weather", "steady_weather"}
+    if s.weather is not None:
+        skip |= {"wind", "wind_from"}
+        if s.weather.name == "multilayer":
+            skip.add("turbulence")
+    rows = [(k.replace("_", " "), getattr(s, k)) for k in s.__dataclass_fields__ if k not in skip]
+    return rows + ([("weather", "basic")] if s.weather is None else s.weather.rows())
+
+
+def write_report(folder, vehicle, study, variants=None, sweep_results=None):
+    """Write figures, runs.csv and report.html into folder; return the report path."""
+    os.makedirs(folder, exist_ok=True)
+    s = study.settings
+    data = ChartData.from_study(vehicle, study)
+    token = uuid.uuid4().hex
+    data.save(os.path.join(folder, chartdata.FILE), token)
+    parts = [f"<h1>Cluster ignition Monte Carlo: {html.escape(vehicle.rocket.name)}</h1>",
+             f"<p>{s.runs} random runs (seed {s.seed}) compared with a nominal run without scatter. "
+             f"Time zero is the first motor to light. Weather: {html.escape(describe(s))}.</p>"]
+    if vehicle.warnings:
+        parts.append("<div class=warn><b>Check these before trusting the numbers</b><ul>"
+                     + "".join(f"<li>{html.escape(w)}</li>" for w in vehicle.warnings) + "</ul></div>")
+    parts.append("<div class=tiles>" + "".join(
+        f"<div class=tile><div class=k>{html.escape(k)}</div><div class=v>{html.escape(v)}</div>"
+        f"<div class=n>{html.escape(n)}</div></div>" for k, v, n in headline(vehicle, study)) + "</div>")
+
+    def image(name, fig, classes, extra=""):
+        cls = f" class='{' '.join(classes)}'" if classes else ""
+        parts.append(f"<img{cls} alt='{name}'{extra} src='{_png(fig, folder, name)}'>")
+
+    def section(title, text, *figures, small=False):
+        """figures: (name, figure), or (name, draw, views) for a chart the display menu changes:
+        draw(view) makes the figure, and views are the choices that make a difference to it."""
+        parts.append(f"<h2>{title}</h2><p>{text}</p>")
+        base = ["small"] if small else []
+        for name, chart, *views in figures:
+            if not views:
+                image(name, chart, base)
+                continue
+            image(name, chart("all"), base + [f"has-{view}" for view in views[0]])
+            for view in views[0]:
+                image(f"{name}_{view}", chart(view), base + ["other", view],
+                      f" data-{view.replace('_', '-')}='{name}'")
+
+    def over_time(name, views=BANDS):
+        """A chart over time, as a figure entry of section()."""
+        def draw(view):
+            return draw_time_chart(name, data, apply_view(Layers(), view))
+        return (name, draw, views) if views else (name, draw("all"))
+
+    def speed_note(t_end, worst_only=False):
+        who = "this run is" if worst_only else "runs are"
+        notes = ""
+        if data.reaches("transonic", t_end, worst_only):
+            notes += (f" Amber marks where {who} transonic (Mach {TRANSONIC_MACH:g} to "
+                      f"{SUPERSONIC_MACH:g}), where lift and drag are blended between subsonic and "
+                      "supersonic methods.")
+        if data.reaches("supersonic", t_end, worst_only):
+            notes += (f" Red marks where {who} supersonic (over Mach {SUPERSONIC_MACH:g}). The fin "
+                      "lift used there is less than thin-fin theory gives, so stability may be "
+                      "understated.")
+        if notes:
+            notes += " Neither speed range has been checked against flight data." \
+                if all(data.reaches(r, t_end, worst_only) for r in REGIMES) \
+                else " This speed range has not been checked against flight data."
+        return notes
+
+    boost, ascent = data.boost_end, float(data.times[-1])
+    info, motors = rocket_rows(vehicle)
+    section("The rocket", "Check that the geometry, mass, centre of gravity and motor positions "
+            "match your design.", ("layout", figure_layout(vehicle)))
+    parts.append("<div class=scroll>" + _table(info) + "</div><br><div class=scroll>" + _table(
+        motors, ["#", "motor", "mount", "y, z (mm)", "impulse", "burn", "scheduled ignition",
+                 "thrust data"]) + "</div>")
+    if s.weather is not None:  # basic weather is one number, said in the settings
+        flown = WeatherSpread.of(study)
+        section("Weather", flown.explanation(),
+                ("weather", lambda view: figure_weather(flown, view), PERCENTILES))
+    section("Thrust","Each motor gets its own ignition delay, impulse and burn-time scaling and "
+            "correlated noise on its thrust curve." + speed_note(boost), over_time("thrust"))
+    section("Centre of thrust", "The centre of thrust is the thrust-weighted position of the burning "
+            "motors. Its distance from the (also moving) centre of gravity, times total thrust, "
+            "twists the rocket. While the rail holds the rocket (grey) that twist is taken by the "
+            "rail and cannot change the angle of attack; it only acts once the rocket is released. "
+            "The trim angle is where aerodynamic restoring moment would balance the twist; it is "
+            "large when the rocket is slow." + speed_note(boost),
+            over_time("centre_of_thrust"),
+            ("centre_of_thrust_snapshots", figure_snapshots(vehicle, study)))
+    section("Flight behaviour during boost", "On the rail (grey) the rocket's attitude is fixed "
+            "to the rail, so it cannot rotate or weathercock. Angle of attack, margin and damping "
+            f"are therefore shown only after release and above {s.aoa_min_speed:g} m/s airspeed. "
+            "Near the release time the bands include only the runs that have already left. Margin "
+            "falls as angle of attack rises because body lift moves the centre of pressure forward."
+            + speed_note(boost), over_time("flight_boost"))
+    section("Full ascent", "The same quantities up to apogee." + speed_note(ascent),
+            over_time("flight_ascent"))
+    section("Worst run", "The run with the largest angle of attack during boost."
+            + speed_note(boost, worst_only=True), over_time("worst_run", views=None))
+    section("Spread of outcomes", "Histograms over the random runs.",
+            ("distributions", lambda view: figure_distributions(study, view), PERCENTILES))
+    section("Sensitivity", "Rank correlation shows which random input moves which result.",
+            ("sensitivity", figure_sensitivity(study)))
+    section("Apogee positions", "", ("apogee_map", figure_apogee_map(study)), small=True)
+    if variants:
+        section("Sources of scatter", "The study repeated with one kind of randomness at a time.",
+                ("breakdown", lambda view: figure_breakdown(study, variants, view), PERCENTILES))
+    if sweep_results:
+        section("Ignition scatter sweep", "The full study repeated at several ignition scatter levels.",
+                ("ignition_sweep", lambda view: figure_sweep(study, sweep_results, view),
+                 PERCENTILES))
+
+    m = study.metrics
+    order = np.argsort(-np.nan_to_num(m["max_aoa_boost"][1:], nan=-1.0))[:10] + 1
+    rows = []
+    for i in order:
+        failed = [str(j + 1) for j in range(vehicle.n_motors) if not study.inputs.lit[i, j]]
+        rows.append((i, f"{np.nan_to_num(m['ignition_spread'][i]) * 1000:.0f}", ", ".join(failed) or "-",
+                     f"{m['max_aoa_boost'][i]:.1f}", f"{m['exit_speed'][i]:.1f}",
+                     f"{m['min_margin'][i]:.2f}", f"{m['burnout_tilt'][i]:.1f}",
+                     f"{m['apogee'][i]:.0f}", STATUS[int(m["status"][i])]))
+    parts.append("<h2>Ten worst runs</h2><div class=scroll>" + _table(
+        rows, ["run", "ignition spread (ms)", "motors failed", "max AoA (deg)", "rail exit (m/s)",
+               "lowest margin (cal)", "burnout tilt (deg)", "apogee (m)", "outcome"]) + "</div>")
+    setting_rows = _setting_rows(s)
+    parts.append("<h2>Settings</h2><div class=scroll>" + _table(setting_rows) + "</div>")
+    parts.append("<h2>Limits of this model</h2><p>Barrowman aerodynamics with an estimated drag "
+                 f"coefficient. Above Mach {TRANSONIC_MACH:g} the fin lift, fin centre of pressure "
+                 "and drag follow OpenRocket's transonic and supersonic methods, which have not been "
+                 f"checked here against flight data; above Mach {SUPERSONIC_MACH:g} the fins are given "
+                 "about half the lift of thin-fin theory, so stability may be understated. Body lift "
+                 "does not change with speed, the atmosphere stops changing above 85 km, and heating "
+                 f"and fin flutter are not modelled. {WEATHER_LIMITS[model_name(s)]} "
+                 "Rigid rocket; no staging, recovery, pods or side boosters; the "
+                 "launch rail is perfectly stiff and frictionless and holds the rocket completely "
+                 "until the aft-most lug or button leaves it (the small pivoting possible with two "
+                 "rail buttons after the front one leaves is ignored). Use the results to compare "
+                 "scenarios and spot risk, not as a substitute for a range safety review or flight "
+                 "testing.</p>")
+
+    menu = ("<div class=menu><label for=view>Chart display</label><select id=view autocomplete=off>"
+            + "".join(f"<option value={key}>{label}</option>" for key, label in VIEWS)
+            + "</select><span>Changes the charts only. Headline figures and tables always include "
+            "every run.</span></div>")
+
+    write_csv(os.path.join(folder, "runs.csv"), vehicle, study)
+    path = os.path.join(folder, "report.html")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
+                     "<meta name=viewport content='width=device-width,initial-scale=1'>"
+                     f"<meta name=chart-data content={token}>"
+                     f"<title>{html.escape(vehicle.rocket.name)} - cluster Monte Carlo</title>"
+                     f"<style>{STYLE}</style></head><body>{menu}<main>" + "".join(parts)
+                     + "</main></body></html>")
+    return path

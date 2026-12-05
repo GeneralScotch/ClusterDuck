@@ -1,0 +1,697 @@
+"""Reader for OpenRocket (.ork) design files."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import math
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass
+
+import numpy as np
+
+from .rocket import (DEFAULT_ROUGHNESS, BodySegment, FinSet, MassItem, MotorRef, MotorSlot,
+                     Rocket, combine, make_profile)
+
+BODY_TAGS = ("nosecone", "bodytube", "transition")
+FIN_TAGS = ("trapezoidfinset", "ellipticalfinset", "freeformfinset")
+FIN_VOLUME_FACTOR = {"square": 1.0, "rounded": 0.99, "airfoil": 0.85}
+# surface roughness in metres of each OpenRocket finish
+FINISH_ROUGHNESS = {"rough": 500e-6, "roughunfinished": 250e-6, "unfinished": 150e-6,
+                    "normal": DEFAULT_ROUGHNESS, "smooth": 20e-6, "optimum": 5e-6,
+                    "polished": 2e-6, "finishpolished": 0.5e-6, "mirror": 0.0}
+
+
+class OrkError(Exception):
+    pass
+
+
+def load_xml(path):
+    """Return the XML root of a zipped, gzipped or plain .ork file."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = [n for n in archive.namelist() if n.lower().endswith((".ork", ".xml"))]
+            if not names:
+                raise OrkError("the zip archive does not contain a rocket document")
+            data = archive.read("rocket.ork" if "rocket.ork" in names else names[0])
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise OrkError(f"not a readable OpenRocket file: {exc}") from exc
+    if root.tag != "openrocket":
+        raise OrkError("not an OpenRocket design (missing <openrocket> root element)")
+    return root
+
+
+# --- small XML helpers -------------------------------------------------------
+
+def _text(elem, tag, default=""):
+    child = elem.find(tag) if elem is not None else None
+    if child is None or child.text is None:
+        return default
+    return child.text.strip()
+
+
+def _number(value):
+    """Parse OpenRocket numbers, including 'auto' and 'auto 0.025'."""
+    if value is None:
+        return None
+    value = value.strip()
+    if value.startswith("auto"):
+        value = value[4:].strip()
+    try:
+        result = float(value)
+    except ValueError:
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _num(elem, tag, default=0.0):
+    value = _number(_text(elem, tag, None))
+    return default if value is None else value
+
+
+def _optional(elem, tag):
+    return _number(_text(elem, tag, None))
+
+
+def _flag(elem, tag):
+    return _text(elem, tag).lower() == "true"
+
+
+def _density(elem, default, tag="material"):
+    child = elem.find(tag)
+    if child is None:
+        return default
+    value = _number(child.get("density"))
+    return default if value is None else value
+
+
+def _subcomponents(elem):
+    sub = elem.find("subcomponents")
+    return list(sub) if sub is not None else []
+
+
+def _name(elem):
+    return _text(elem, "name") or elem.tag
+
+
+def _axial_station(elem, parent_x, parent_length, length, previous_end, default="top"):
+    offset = elem.find("axialoffset")
+    if offset is not None:
+        method = offset.get("method", default)
+        value = _number(offset.text) or 0.0
+    else:
+        position = elem.find("position")
+        if position is not None:
+            method = position.get("type", default)
+            value = _number(position.text) or 0.0
+        else:
+            method, value = default, 0.0
+    if method == "absolute":
+        return value
+    if method == "after":
+        return previous_end + value
+    if method == "middle":
+        return parent_x + (parent_length - length) / 2 + value
+    if method == "bottom":
+        return parent_x + parent_length - length + value
+    return parent_x + value
+
+
+# --- cluster layouts ---------------------------------------------------------
+
+def _cluster_template(name):
+    """Unit-spacing motor positions for OpenRocket's cluster configurations."""
+    s2, s3 = math.sqrt(2), math.sqrt(3)
+
+    def ring(n, radius, start=0.0):
+        return [(radius * math.sin(start + 2 * math.pi * i / n),
+                 radius * math.cos(start + 2 * math.pi * i / n)) for i in range(n)]
+
+    table = {
+        "single": [(0.0, 0.0)],
+        "double": [(-0.5, 0.0), (0.5, 0.0)],
+        "3-row": [(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0)],
+        "4-row": [(-1.5, 0.0), (-0.5, 0.0), (0.5, 0.0), (1.5, 0.0)],
+        "3-ring": [(-0.5, -1 / (2 * s3)), (0.5, -1 / (2 * s3)), (0.0, 1 / s3)],
+        "4-ring": [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)],
+        "5-ring": ring(5, 1 / (2 * math.sin(math.pi / 5))),
+        "6-ring": ring(6, 1.0),
+        "3-star": [(0.0, 0.0)] + ring(3, 1.0),
+        "4-star": [(0.0, 0.0), (-1 / s2, 1 / s2), (1 / s2, 1 / s2),
+                   (1 / s2, -1 / s2), (-1 / s2, -1 / s2)],
+        "5-star": [(0.0, 0.0)] + ring(5, 1.0),
+        "6-star": [(0.0, 0.0)] + ring(6, 1.0),
+        "9-grid": [(x, y) for y in (1.4, 0.0, -1.4) for x in (-1.4, 0.0, 1.4)],
+        "9-star": [(0.0, 0.0)] + ring(8, 1.4),
+    }
+    return table.get(name)
+
+
+def _cluster_positions(elem, outer_radius, warnings):
+    name = _text(elem, "clusterconfiguration", "single") or "single"
+    template = _cluster_template(name)
+    if template is None:
+        warnings.append(f"unknown cluster layout '{name}' on '{_name(elem)}'; treated as a single tube")
+        template = [(0.0, 0.0)]
+    scale = _num(elem, "clusterscale", 1.0)
+    direction = math.radians(_num(elem, "radialdirection", 0.0))
+    rotation = math.radians(_num(elem, "clusterrotation", 0.0)) - direction
+    radial = _num(elem, "radialposition", 0.0)
+    separation = 2 * outer_radius * scale
+    c, s = math.cos(rotation), math.sin(rotation)
+    out = []
+    for px, py in template:
+        y = radial * math.cos(direction) + (px * c + py * s) * separation
+        z = radial * math.sin(direction) + (-px * s + py * c) * separation
+        out.append((y, z))
+    return out
+
+
+# --- mass helpers ------------------------------------------------------------
+
+def _annulus_item(name, mass, x_front, length, r_outer, r_inner, y=0.0, z=0.0):
+    r2 = r_outer**2 + r_inner**2
+    return MassItem(name, mass, x_front + length / 2, y, z,
+                    i_axial=mass * r2 / 2, i_trans=mass * (r2 / 4 + length**2 / 12))
+
+
+def _tube(name, density, x_front, length, r_outer, thickness, y=0.0, z=0.0):
+    r_inner = max(r_outer - thickness, 0.0)
+    mass = density * math.pi * (r_outer**2 - r_inner**2) * length
+    return _annulus_item(name, mass, x_front, length, r_outer, r_inner, y, z)
+
+
+def _shell_item(name, segment, density):
+    dx = np.diff(segment.xs)
+    xm = segment.x + 0.5 * (segment.xs[1:] + segment.xs[:-1])
+    ro = 0.5 * (segment.rs[1:] + segment.rs[:-1])
+    if segment.thickness is None:
+        ri = np.zeros_like(ro)
+    else:
+        slope = np.diff(segment.rs) / np.where(dx > 0, dx, 1.0)
+        ri = np.clip(ro - segment.thickness * np.minimum(np.sqrt(1 + slope**2), 5.0), 0, None)
+    dm = density * math.pi * (ro**2 - ri**2) * dx
+    mass = float(dm.sum())
+    if mass <= 0:
+        return MassItem(name, 0.0, segment.x + segment.length / 2)
+    xc = float(np.sum(dm * xm) / mass)
+    r2 = ro**2 + ri**2
+    return MassItem(name, mass, xc, i_axial=float(np.sum(dm * r2 / 2)),
+                    i_trans=float(np.sum(dm * (r2 / 4 + (xm - xc) ** 2))))
+
+
+def _apply_overrides(elem, own, children, x_front, length):
+    """Honour OpenRocket's mass and centre-of-gravity overrides."""
+    own = list(own)
+    items = own + list(children)
+    mass = _optional(elem, "overridemass")
+    cg = _optional(elem, "overridecg")
+    legacy = _flag(elem, "overridesubcomponents")
+    if mass is not None:
+        everything = legacy or _flag(elem, "overridesubcomponentsmass")
+        target = items if everything else own
+        total = sum(i.mass for i in target)
+        if total > 0:
+            factor = mass / total
+            for item in target:
+                item.mass *= factor
+                item.i_axial *= factor
+                item.i_trans *= factor
+        else:
+            added = MassItem(_name(elem), mass, x_front + length / 2)
+            own.append(added)
+            items.append(added)
+    if cg is not None:
+        everything = legacy or _flag(elem, "overridesubcomponentscg")
+        target = items if everything else own
+        total = sum(i.mass for i in target)
+        if total > 0:
+            shift = x_front + cg - sum(i.mass * i.x for i in target) / total
+            for item in target:
+                item.x += shift
+    return items
+
+
+# --- parser ------------------------------------------------------------------
+
+@dataclass
+class _Parent:
+    x: float
+    length: float
+    outer_radius: float
+    inner_radius: float
+    offsets: list  # (y, z) of every instance of the parent
+    segment: BodySegment | None = None
+
+
+class _Parser:
+    def __init__(self, rocket, fill_motor):
+        self.rocket = rocket
+        self.fill_motor = fill_motor
+        self.mount_count = 0
+
+    def warn(self, message):
+        if message not in self.rocket.warnings:
+            self.rocket.warnings.append(message)
+
+    def roughness(self, elem):
+        finish = _text(elem, "finish").lower()
+        if finish and finish not in FINISH_ROUGHNESS:
+            self.warn(f"unknown surface finish '{finish}' on '{_name(elem)}'; assumed ordinary paint")
+        return FINISH_ROUGHNESS.get(finish, DEFAULT_ROUGHNESS)
+
+    # motor mounts
+    def mount(self, elem, x_front, length, positions, radius):
+        mount = elem.find("motormount")
+        if mount is None:
+            return
+        self.mount_count += len(positions)
+        config = self.rocket.config_id
+        motor = next((m for m in mount.findall("motor") if m.get("configid") == config), None)
+        if self.fill_motor:
+            diameter = _num(motor, "diameter", 0.0) if motor is not None else 0.0
+            length_m = _num(motor, "length", 0.0) if motor is not None else 0.0
+            ref = MotorRef(self.fill_motor, "", diameter, length_m)
+        elif motor is not None:
+            ref = MotorRef(_text(motor, "designation"), _text(motor, "manufacturer"),
+                           _num(motor, "diameter"), _num(motor, "length"), _text(motor, "digest"))
+        else:
+            return
+        overhang = _num(mount, "overhang")
+        event = _text(mount, "ignitionevent", "automatic")
+        delay = _num(mount, "ignitiondelay")
+        for override in mount.findall("ignitionconfiguration"):
+            if override.get("configid") == config:
+                event = _text(override, "ignitionevent", event)
+                delay = _num(override, "ignitiondelay", delay)
+        for y, z in positions:
+            self.rocket.slots.append(MotorSlot(_name(elem), y, z, x_front + length + overhang,
+                                               radius, ref, event.lower(), delay))
+
+    def children(self, elem, parent):
+        items = []
+        previous_end = parent.x
+        siblings = _subcomponents(elem)
+        for child in siblings:
+            made, end = self.component(child, parent, previous_end, siblings)
+            items.extend(made)
+            previous_end = end
+        return items
+
+    def component(self, elem, parent, previous_end, siblings):
+        tag = elem.tag
+        name = _name(elem)
+        if tag in FIN_TAGS:
+            return self.fin_set(elem, parent, previous_end)
+
+        if tag == "innertube":
+            length = _num(elem, "length")
+            radius = _num(elem, "outerradius", parent.inner_radius)
+            thickness = _num(elem, "thickness", 0.0005)
+            x = _axial_station(elem, parent.x, parent.length, length, previous_end, "bottom")
+            local = _cluster_positions(elem, radius, self.rocket.warnings)
+            positions = [(py + y, pz + z) for py, pz in parent.offsets for y, z in local]
+            own = [_tube(name, _density(elem, 680.0), x, length, radius, thickness, y, z)
+                   for y, z in positions]
+            self.mount(elem, x, length, positions, radius)
+            inner = _Parent(x, length, radius, max(radius - thickness, 0.0), positions)
+            made = self.children(elem, inner)
+            return _apply_overrides(elem, own, made, x, length), x + length
+
+        count = max(int(_num(elem, "instancecount", 1)), 1)
+        spacing = _num(elem, "instanceseparation", 0.0)
+        radial = _num(elem, "radialposition", 0.0)
+        direction = math.radians(_num(elem, "radialdirection", _num(elem, "angleoffset", 0.0)))
+        dy, dz = radial * math.cos(direction), radial * math.sin(direction)
+
+        if tag in ("tubecoupler", "engineblock", "centeringring", "bulkhead"):
+            length = _num(elem, "length")
+            outer = _num(elem, "outerradius", parent.inner_radius)
+            density = _density(elem, 680.0)
+            x = _axial_station(elem, parent.x, parent.length, length, previous_end)
+            own = []
+            for i in range(count):
+                for py, pz in parent.offsets:
+                    xi = x + i * spacing
+                    if tag in ("tubecoupler", "engineblock"):
+                        item = _tube(name, density, xi, length, outer,
+                                     _num(elem, "thickness", 0.001), py + dy, pz + dz)
+                    else:
+                        inner = 0.0
+                        holes = 0.0
+                        if tag == "centeringring":
+                            inner = _optional(elem, "innerradius")
+                            if inner is None:
+                                inner = max((_num(s, "outerradius") for s in siblings
+                                             if s.tag == "innertube"), default=0.0)
+                            for s in siblings:
+                                if s.tag == "innertube":
+                                    r = _num(s, "outerradius")
+                                    n = len(_cluster_positions(s, r, self.rocket.warnings))
+                                    holes += n * math.pi * r * r
+                        hole_area = max(math.pi * inner**2, holes)
+                        face = max(math.pi * outer**2 - hole_area, 0.0)
+                        item = _annulus_item(name, density * face * length, xi, length, outer,
+                                             inner, py + dy, pz + dz)
+                    own.append(item)
+            made = []
+            if _subcomponents(elem):
+                inner_radius = max(outer - _num(elem, "thickness", 0.001), 0.0)
+                made = self.children(elem, _Parent(x, length, outer, inner_radius, parent.offsets))
+            return _apply_overrides(elem, own, made, x, length), x + length
+
+        if tag in ("masscomponent", "parachute", "streamer", "shockcord"):
+            length = _num(elem, "packedlength", 0.025)
+            radius = _num(elem, "packedradius", parent.inner_radius * 0.8)
+            x = _axial_station(elem, parent.x, parent.length, length, previous_end)
+            if tag == "masscomponent":
+                mass = _num(elem, "mass")
+            elif tag == "parachute":
+                diameter = _num(elem, "diameter", 0.3)
+                mass = math.pi * diameter**2 / 4 * _density(elem, 0.067)
+                mass += (_num(elem, "linecount", 6) * _num(elem, "linelength", 0.3)
+                         * _density(elem, 0.0018, "linematerial"))
+            elif tag == "streamer":
+                mass = (_num(elem, "striplength", 0.5) * _num(elem, "stripwidth", 0.05)
+                        * _density(elem, 0.067))
+            else:
+                mass = _num(elem, "cordlength", 0.4) * _density(elem, 0.0018)
+            own = [_annulus_item(name, mass / len(parent.offsets), x, length, radius, 0.0,
+                                 py + dy, pz + dz) for py, pz in parent.offsets]
+            return _apply_overrides(elem, own, [], x, length), x + length
+
+        if tag in ("launchlug", "railbutton"):
+            if tag == "launchlug":
+                length = _num(elem, "length", 0.03)
+                radius = _num(elem, "radius", _num(elem, "outerradius", 0.0025))
+                thickness = _num(elem, "thickness", 0.0005)
+                mass = _density(elem, 680.0) * math.pi * (radius**2 - max(radius - thickness, 0) ** 2) * length
+            else:
+                radius = _num(elem, "outerdiameter", 0.01) / 2
+                length = 2 * radius
+                mass = 0.6 * _density(elem, 1400.0) * math.pi * radius**2 * _num(elem, "height", 0.01)
+            x = _axial_station(elem, parent.x, parent.length, length, previous_end)
+            own = []
+            for i in range(count):
+                arm = parent.outer_radius + radius
+                own.append(_annulus_item(name, mass, x + i * spacing, length, radius, 0.0,
+                                         arm * math.cos(direction), arm * math.sin(direction)))
+                self.rocket.guides.append(x + i * spacing + length)
+            return _apply_overrides(elem, own, [], x, length), x + length
+
+        self.warn(f"component '{name}' ({tag}) is not supported and was ignored, "
+                  "including anything attached to it")
+        return [], previous_end
+
+    def fin_set(self, elem, parent, previous_end):
+        name = _name(elem)
+        count = int(_num(elem, "instancecount", _num(elem, "fincount", 3)))
+        thickness = _num(elem, "thickness", 0.003)
+        section = _text(elem, "crosssection", "square").lower()
+        if elem.tag == "trapezoidfinset":
+            root = _num(elem, "rootchord")
+            tip = _num(elem, "tipchord")
+            sweep = _num(elem, "sweeplength")
+            height = _num(elem, "height")
+            points = [(0, 0), (sweep, height), (sweep + tip, height), (root, 0)]
+        elif elem.tag == "ellipticalfinset":
+            root = _num(elem, "rootchord")
+            height = _num(elem, "height")
+            theta = np.linspace(0, math.pi, 91)
+            points = list(zip(root / 2 * (1 - np.cos(theta)), height * np.sin(theta)))
+        else:
+            outline = elem.find("finpoints")
+            points = [(float(p.get("x")), float(p.get("y")))
+                      for p in (outline.findall("point") if outline is not None else [])]
+            if len(points) < 3:
+                self.warn(f"fin set '{name}' has no outline and was ignored")
+                return [], previous_end
+            root = points[-1][0] - points[0][0]
+        x = _axial_station(elem, parent.x, parent.length, root, previous_end, "bottom")
+        radius = parent.outer_radius
+        if parent.segment is not None:
+            radius = parent.segment.radius_at(x + root / 2)
+        angle = math.radians(_num(elem, "angleoffset", _num(elem, "rotation", 0.0)))
+        try:
+            fins = FinSet(name, count, angle, math.radians(_num(elem, "cant", 0.0)), thickness,
+                          section, x, root, radius, np.array(points, dtype=float),
+                          self.roughness(elem))
+        except ValueError as exc:
+            self.warn(str(exc))
+            return [], previous_end
+        if parent.segment is not None:
+            self.rocket.fins.append(fins)
+
+        density = _density(elem, 630.0)
+        volume = fins.area * thickness * FIN_VOLUME_FACTOR.get(section, 1.0)
+        volume += _num(elem, "tablength") * _num(elem, "tabheight") * thickness
+        fillet = _num(elem, "filletradius")
+        volume += 2 * (1 - math.pi / 4) * fillet**2 * abs(root)
+        mass = density * volume * count
+        arm = radius + fins.y_mac
+        y = z = 0.0
+        if count == 1:
+            y, z = arm * math.cos(angle), arm * math.sin(angle)
+        own = [MassItem(name, mass, x + fins.x_centroid, y, z,
+                        i_axial=mass * (arm**2 + fins.span**2 / 12),
+                        i_trans=mass * (arm**2 / 2 + root**2 / 12))]
+        return _apply_overrides(elem, own, [], x, root), x + root
+
+
+def _body_radii(bodies, warnings):
+    """Resolve fore/aft radius of every body component, including 'auto' values."""
+    radii = []
+    for elem in bodies:
+        if elem.tag == "bodytube":
+            r = _optional(elem, "radius")
+            radii.append([r, r])
+        elif elem.tag == "nosecone":
+            pair = [0.0, _optional(elem, "aftradius")]
+            if _flag(elem, "isflipped"):
+                pair.reverse()
+            radii.append(pair)
+        else:
+            radii.append([_optional(elem, "foreradius"), _optional(elem, "aftradius")])
+    for _ in range(len(radii) + 1):
+        for i, elem in enumerate(bodies):
+            before = radii[i - 1][1] if i > 0 else None
+            after = radii[i + 1][0] if i + 1 < len(radii) else None
+            if elem.tag == "bodytube":
+                if radii[i][0] is None:
+                    value = before if before is not None else after
+                    radii[i] = [value, value]
+            else:
+                if radii[i][0] is None:
+                    radii[i][0] = before
+                if radii[i][1] is None:
+                    radii[i][1] = after
+    for i, pair in enumerate(radii):
+        for j in (0, 1):
+            if pair[j] is None:
+                warnings.append(f"could not resolve the radius of '{_name(bodies[i])}'; assumed 25 mm")
+                pair[j] = 0.025
+    return radii
+
+
+def _choose_config(configs, used_ids, wanted):
+    if wanted:
+        for index, (cid, name, _) in enumerate(configs, start=1):
+            if wanted in (cid, name, str(index)):
+                return cid, name
+        listing = ", ".join(f"{i}: {c[1] or c[0]}" for i, c in enumerate(configs, start=1))
+        raise OrkError(f"motor configuration '{wanted}' not found. Available: {listing or 'none'}")
+    for cid, name, default in configs:
+        if default and cid in used_ids:
+            return cid, name
+    for cid, name, _ in configs:
+        if cid in used_ids:
+            return cid, name
+    if used_ids:
+        return sorted(used_ids)[0], ""
+    if configs:
+        return configs[0][0], configs[0][1]
+    return "", ""
+
+
+def _read_wind_levels(wind, rocket):
+    """OpenRocket's multi-level wind: metres, m/s and radians; the direction is where the wind
+    comes from."""
+    levels = {}
+    for level in wind.findall("windlevel"):
+        values = [_number(level.get(name))
+                  for name in ("altitude", "speed", "direction", "standarddeviation")]
+        if any(v is None for v in values[:3]):
+            rocket.warnings.append("a wind level saved in the design could not be read")
+            continue
+        altitude, speed, direction, deviation = values
+        if speed < 0:  # OpenRocket reverses a negative speed
+            speed, direction = -speed, direction + math.pi
+        levels[altitude] = (altitude, speed, math.degrees(direction) % 360, abs(deviation or 0.0))
+    if levels:
+        rocket.conditions["wind_levels"] = tuple(levels[key] for key in sorted(levels))
+        reference = (wind.get("altituderef") or "msl").strip().lower()
+        rocket.conditions["altitude_ref"] = "agl" if reference == "agl" else "msl"
+
+
+def _read_atmosphere(element, rocket):
+    """The launch temperature (K) and pressure (Pa) of OpenRocket's "extended ISA"."""
+    if element is None or (element.get("model") or "").lower() != "extendedisa":
+        return
+    for key, tag in (("temperature", "basetemperature"), ("pressure", "basepressure")):
+        value = _optional(element, tag)
+        if value is not None and value > 0:
+            rocket.conditions[key] = value
+
+
+def _read_simulations(root, rocket):
+    section = root.find("simulations")
+    if section is None:
+        return
+    simulations = section.findall("simulation")
+    matching = [s for s in simulations
+                if _text(s.find("conditions"), "configid") == rocket.config_id]
+    for simulation in (matching or simulations)[:1]:
+        conditions = simulation.find("conditions")
+        if conditions is None:
+            continue
+        for key, tag in (("rail_length", "launchrodlength"), ("rail_angle", "launchrodangle"),
+                         ("rail_azimuth", "launchroddirection"), ("wind", "windaverage"),
+                         ("turbulence", "windturbulence"), ("altitude", "launchaltitude"),
+                         ("latitude", "launchlatitude"), ("longitude", "launchlongitude")):
+            value = _optional(conditions, tag)
+            if value is not None:
+                rocket.conditions[key] = value
+        for wind in conditions.findall("wind"):
+            speed = _optional(wind, "speed")
+            if wind.get("model") == "average" and speed is not None:
+                rocket.conditions["wind"] = speed
+            elif wind.get("model") == "multilevel":
+                _read_wind_levels(wind, rocket)
+        # which of the saved wind settings the simulation flies
+        if (_text(conditions, "windmodeltype") or "").strip().lower() == "multilevel":
+            rocket.conditions["wind_model"] = "multilevel"
+        _read_atmosphere(conditions.find("atmosphere"), rocket)
+    unrecognised = False
+    for simulation in matching:
+        if simulation.get("status", "").lower() in ("outdated", "notsimulated", "external"):
+            continue
+        branch = simulation.find("flightdata/databranch")
+        if branch is None:
+            continue
+        # file format 1.11 names the columns 'cg_location', earlier formats 'CG location'
+        types = [t.strip().lower().replace("_", " ") for t in branch.get("types", "").split(",")]
+        if "mass" not in types or "cg location" not in types:
+            unrecognised = True
+            continue
+        i_mass, i_cg = types.index("mass"), types.index("cg location")
+        for point in branch.findall("datapoint"):
+            values = (point.text or "").split(",")
+            if len(values) <= max(i_mass, i_cg):
+                continue
+            mass, cg = _number(values[i_mass]), _number(values[i_cg])
+            if mass is not None and cg is not None and mass > 0:
+                rocket.saved_launch_mass, rocket.saved_launch_cg = mass, cg
+                return
+    if unrecognised:
+        rocket.warnings.append("the saved simulation has flight data, but its mass and CG columns "
+                               "were not recognised; they were not used")
+
+
+def load_rocket(path, config=None, fill_motor=None):
+    """Parse an .ork file.
+
+    config     -- motor configuration id, name or 1-based number (default: the file's default)
+    fill_motor -- motor designation to place in every motor mount, replacing the file's motors
+    """
+    root = load_xml(path)
+    element = root.find("rocket")
+    if element is None:
+        raise OrkError("the file has no <rocket> element")
+    rocket = Rocket(name=_name(element))
+    rocket.configs = [(c.get("configid"), _text(c, "name"), c.get("default") == "true")
+                      for c in element.findall("motorconfiguration")]
+    used = {m.get("configid") for m in element.iter("motor") if m.get("configid")}
+    rocket.config_id, rocket.config_name = _choose_config(rocket.configs, used, config)
+    if fill_motor:
+        rocket.config_name = f"{fill_motor} in every motor mount"
+
+    parser = _Parser(rocket, fill_motor)
+    stages = [e for e in _subcomponents(element) if e.tag == "stage"]
+    for extra in _subcomponents(element):
+        if extra.tag != "stage":
+            parser.warn(f"'{_name(extra)}' ({extra.tag}) was ignored")
+    if len(stages) > 1:
+        parser.warn(f"{len(stages)} stages found: they are flown as one body with no separation")
+    bodies = []
+    for stage in stages:
+        for elem in _subcomponents(stage):
+            if elem.tag in BODY_TAGS:
+                bodies.append((stage, elem))
+            else:
+                parser.warn(f"'{_name(elem)}' ({elem.tag}) was ignored")
+    if not bodies:
+        raise OrkError("no nose cone or body tubes found")
+    radii = _body_radii([b[1] for b in bodies], rocket.warnings)
+
+    x = 0.0
+    stage_items = {}
+    for (stage, elem), (fore, aft) in zip(bodies, radii):
+        length = _num(elem, "length")
+        name = _name(elem)
+        shape = "conical" if elem.tag == "bodytube" else _text(elem, "shape", "conical").lower()
+        if elem.tag == "nosecone" and not rocket.segments:
+            rocket.nose_shape = shape
+        default_param = {"ogive": 1.0, "power": 0.5, "parabolic": 1.0}.get(shape, 0.0)
+        param = _num(elem, "shapeparameter", default_param)
+        xs, rs = make_profile(shape, param, length, fore, aft)
+        thickness_text = _text(elem, "thickness", "0.001")
+        thickness = None if thickness_text == "filled" else _num(elem, "thickness", 0.001)
+        segment = BodySegment(elem.tag, name, x, length, xs, rs, thickness, shape, param,
+                              parser.roughness(elem))
+        rocket.segments.append(segment)
+        density = _density(elem, 680.0)
+        own = [_shell_item(name, segment, density)]
+
+        for end, prefix in (("fore", "foreshoulder"), ("aft", "aftshoulder")):
+            shoulder = _num(elem, prefix + "length")
+            sr = _num(elem, prefix + "radius")
+            if shoulder > 0 and sr > 0:
+                st = _num(elem, prefix + "thickness", 0.001)
+                at = x - shoulder if end == "fore" else x + length
+                own.append(_tube(name + " shoulder", density, at, shoulder, sr, st))
+                if _flag(elem, prefix + "capped"):
+                    cap = density * math.pi * sr**2 * st
+                    own.append(_annulus_item(name + " shoulder cap", cap,
+                                             at if end == "fore" else at + shoulder - st,
+                                             st, sr, 0.0))
+
+        outer = float(max(fore, aft))
+        if elem.tag == "bodytube":
+            inner = max(outer - (thickness if thickness is not None else outer), 0.0)
+            parser.mount(elem, x, length, [(0.0, 0.0)], inner)
+        else:
+            inner = max((fore + aft) / 2 - (thickness or 0.0), 0.0)
+        made = parser.children(elem, _Parent(x, length, outer, inner, [(0.0, 0.0)], segment))
+        stage_items.setdefault(stage, []).extend(_apply_overrides(elem, own, made, x, length))
+        x += length
+
+    for stage, items in stage_items.items():
+        front = min(s.x for (st, _), s in zip(bodies, rocket.segments) if st is stage)
+        rocket.mass_items.extend(_apply_overrides(stage, [], items, front, 0.0))
+
+    if not rocket.slots:
+        if parser.mount_count == 0:
+            raise OrkError("the design has no motor mounts")
+        raise OrkError("no motors are loaded in this configuration; choose another with --config "
+                       "or fill every mount with --motor NAME")
+    if combine(rocket.mass_items).mass <= 0:
+        raise OrkError("the estimated structural mass is zero; check materials or use --dry-mass")
+    _read_simulations(root, rocket)
+    return rocket

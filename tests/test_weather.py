@@ -1,0 +1,712 @@
+"""Checks for the weather models.  Run with:  python -m unittest discover tests
+
+Nothing here goes online: downloads are answered by stand-ins.
+"""
+
+import contextlib
+import datetime as dt
+import io
+import json
+import math
+import os
+import sys
+import tempfile
+import unittest
+import urllib.parse
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from clusterduck import cli, files, weather as wx, weatherdata as wd  # noqa: E402
+from clusterduck import report as charts  # noqa: E402
+from clusterduck.gui import jobs  # noqa: E402
+from clusterduck.montecarlo import Settings, breakdown, draw_inputs, run_study  # noqa: E402
+from test_clusterduck import QUIET, demo_vehicle, edited_demo  # noqa: E402
+from test_gui import HAVE_SCREEN  # noqa: E402
+
+NOW = dt.datetime(2026, 6, 14, 9, 0)
+
+
+def one_level(speed=3.0, source=270.0, deviation=0.0):
+    return wx.Multilayer((wx.Level(0.0, speed, source, deviation),))
+
+
+def field_for(settings, runs=1, gusts=True):
+    inputs = draw_inputs(demo_vehicle(), settings)
+    return wx.make_field(settings, inputs, np.arange(runs), gusts)
+
+
+def wind_from(vector):
+    return math.hypot(vector[0], vector[1]), math.degrees(math.atan2(-vector[0], -vector[1])) % 360
+
+
+def profile(speed=5.0, source=270.0, top=2000.0, label=""):
+    z = np.linspace(0.0, top, 41)
+    temp, pressure = wx.standard(z)
+    angle = math.radians(source)
+    return wx.Profile(z, temp, pressure, np.full(z.size, -speed * math.sin(angle)),
+                      np.full(z.size, -speed * math.cos(angle)), label)
+
+
+def open_meteo(when, levels=(1000, 925, 850, 700), heights=(), members=0, elevation=100.0,
+               missing=False):
+    """An answer shaped like Open-Meteo's, one hour long."""
+    hourly = {"time": [f"{when:%Y-%m-%dT%H}:00"]}
+    for m in range(members + 1):
+        suffix = f"_member{m:02d}" if m else ""
+
+        def put(name, value):
+            hourly[name + suffix] = [None if missing else value]
+
+        for name, value in (("temperature_2m", 10.0), ("surface_pressure", 1000.0),
+                            ("wind_speed_10m", 2.0 + m), ("wind_direction_10m", 270)):
+            put(name, value)
+        altitude = {1000: 30.0, 925: 780.0, 850: 1500.0, 700: 3000.0, 500: 5600.0, 300: 9200.0}
+        for level in levels:
+            put(f"temperature_{level}hPa", 15.0 - altitude[level] * 0.0065)
+            put(f"wind_speed_{level}hPa", 6.0 + m)
+            put(f"wind_direction_{level}hPa", 250)
+            put(f"geopotential_height_{level}hPa", altitude[level])
+        for height in heights:
+            put(f"temperature_{height}m", 10.0 - height * 0.0065)
+            put(f"wind_speed_{height}m", 4.0 + m)
+            put(f"wind_direction_{height}m", 260)
+    return json.dumps({"elevation": elevation, "hourly": hourly})
+
+
+class Service:
+    """Stands in for the weather services; remembers what was asked."""
+
+    def __init__(self, when, ukv_covers=True):
+        self.when, self.ukv_covers, self.urls = when, ukv_covers, []
+
+    def __call__(self, url):
+        self.urls.append(url)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        model = query["models"][0]
+        if model == "ukmo_uk_deterministic_2km":
+            return open_meteo(self.when, levels=(), heights=(50, 200, 1000, 3000, 6000),
+                              missing=not self.ukv_covers)
+        members = 3 if "ensemble" in url else 0
+        return open_meteo(self.when, levels=(925, 850, 700, 500, 300), members=members)
+
+
+class Atmosphere(unittest.TestCase):
+    def test_standard_values(self):
+        for height, temp, pressure in ((0, 288.15, 101325), (11000, 216.65, 22632),
+                                       (20000, 216.65, 5475), (32000, 228.65, 868.0),
+                                       (47000, 270.65, 110.9), (71000, 214.65, 3.956)):
+            t, p = wx.standard(np.float64(height))
+            self.assertAlmostEqual(float(t), temp, delta=0.01)
+            self.assertAlmostEqual(float(p) / pressure, 1.0, delta=0.002)
+        heights = np.linspace(0, 84000, 3000)
+        temp, pressure = wx.standard(heights)
+        self.assertTrue(np.all(np.diff(pressure) < 0))
+        self.assertLess(np.max(np.abs(np.diff(temp))), 0.2)  # 28 m steps: no jumps between layers
+
+    def test_extended_standard_passes_through_the_launch_conditions(self):
+        for site in (0.0, 350.0):
+            air = wx.extended_standard(site, 278.15, 99000.0)
+            temp, pressure = air(np.float64(site))
+            self.assertAlmostEqual(float(temp), 278.15, places=6)
+            self.assertAlmostEqual(float(pressure), 99000.0, places=3)
+            self.assertAlmostEqual(float(air(np.float64(15000))[0]), 216.65, places=6)
+        standard_site = wx.standard(np.float64(200))
+        same = wx.extended_standard(200.0, float(standard_site[0]), float(standard_site[1]))
+        for height in (200.0, 1500.0, 5000.0):
+            for a, b in zip(same(np.float64(height)), wx.standard(np.float64(height))):
+                self.assertAlmostEqual(float(a) / float(b), 1.0, delta=0.002)
+
+    def test_a_cold_day_lowers_the_speed_of_sound(self):
+        s = Settings(runs=1, weather=wx.Multilayer((wx.Level(0, 0, 0),), temperature=273.15), **QUIET)
+        _, sound, _ = field_for(s).atmosphere(np.zeros(1))
+        self.assertAlmostEqual(float(sound[0]), 331.3, delta=0.1)
+
+
+class Multilayer(unittest.TestCase):
+    def test_levels_are_blended_as_vectors_and_held_beyond_the_ends(self):
+        levels = (wx.Level(100, 4.0, 270), wx.Level(300, 4.0, 180))
+        s = Settings(runs=1, weather=wx.Multilayer(levels, "agl"), altitude=500.0, **QUIET)
+        field = field_for(s)
+        for height, speed, source in ((0, 4, 270), (100, 4, 270), (200, math.sqrt(8), 225),
+                                      (300, 4, 180), (5000, 4, 180)):
+            got = wind_from(field.wind(0.0, np.array([float(height)]))[0])
+            self.assertAlmostEqual(got[0], speed, places=9)
+            self.assertAlmostEqual(got[1], source, places=9)
+
+    def test_altitudes_above_sea_level_count_from_the_site(self):
+        levels = (wx.Level(500, 2.0, 270), wx.Level(700, 6.0, 270))
+        s = Settings(runs=1, weather=wx.Multilayer(levels, "msl"), altitude=500.0, **QUIET)
+        self.assertAlmostEqual(field_for(s).wind(0.0, np.array([100.0]))[0][0], 4.0)
+
+    def test_pink_noise_matches_openrocket_scaling(self):
+        noise = wx.pink_noise(np.random.default_rng(1).standard_normal((200000, 2)))
+        self.assertEqual(noise.shape, (200000 - 10, 2))
+        np.testing.assert_allclose(noise.std(axis=0), 1.0, rtol=0.04)
+        lag = np.corrcoef(noise[1:, 0], noise[:-1, 0])[0, 1]
+        self.assertAlmostEqual(lag, 0.8955, delta=0.01)  # the filter's own correlation
+
+    def test_turbulence_is_along_the_wind_and_leaves_run_zero_alone(self):
+        s = Settings(runs=3, weather=one_level(5.0, 270, 1.0), **QUIET)
+        field = field_for(s, runs=4)
+        winds = np.stack([field.wind(t, np.full(4, 50.0)) for t in np.arange(0, 20, 0.5)])
+        np.testing.assert_allclose(winds[:, 0, 0], 5.0)
+        self.assertGreater(winds[:, 1, 0].std(), 0.4)
+        np.testing.assert_allclose(winds[:, 1:, 1], 0.0, atol=1e-9)  # no cross-wind part
+
+    def test_one_level_flies_like_basic(self):
+        vehicle = demo_vehicle()
+        basic = run_study(vehicle, Settings(runs=2, **{**QUIET, "wind": 3.0}))
+        layered = run_study(vehicle, Settings(runs=2, weather=one_level(3.0), **{**QUIET, "wind": 3.0}))
+        for key in ("east", "altitude", "aoa"):
+            np.testing.assert_allclose(layered.records[key], basic.records[key], atol=1e-6)
+        np.testing.assert_allclose(layered.inputs.wind_speed, 3.0)
+
+    def test_scatter_moves_every_level(self):
+        s = Settings(runs=50, wind_sigma=1.0, wind_dir_sigma=10.0,
+                     weather=wx.Multilayer((wx.Level(0, 5, 270), wx.Level(100, 9, 270)), "agl"))
+        inputs = draw_inputs(demo_vehicle(), s)
+        field = wx.make_field(s, inputs, np.arange(51), gusts=False)
+        low, high = (field.wind(0.0, np.full(51, h)) for h in (0.0, 100.0))
+        np.testing.assert_allclose(np.hypot(*high[:, :2].T) - np.hypot(*low[:, :2].T), 4.0, atol=1e-9)
+        self.assertGreater(inputs.wind_speed.std(), 0.5)
+        self.assertAlmostEqual(inputs.wind_speed[0], 5.4)  # the 10 m wind, unscattered
+
+    def test_batches_do_not_change_turbulence(self):
+        vehicle = demo_vehicle()
+        weather = wx.Multilayer((wx.Level(0, 4, 270, 1), wx.Level(200, 8, 300, 2)), "agl")
+        a = run_study(vehicle, Settings(runs=7, batch=250, weather=weather))
+        b = run_study(vehicle, Settings(runs=7, batch=3, weather=weather))
+        np.testing.assert_allclose(a.info["apogee"], b.info["apogee"], rtol=1e-12)
+
+    def test_levels_are_checked(self):
+        for levels in ((), (wx.Level(0, 1, 0), wx.Level(0, 2, 0)), (wx.Level(0, -1, 0),)):
+            with self.assertRaises(ValueError):
+                wx.Multilayer(levels)
+
+
+class FromTheDesign(unittest.TestCase):
+    SIMULATION = (
+        "<simulations/>",
+        "<simulations><simulation status=\"notsimulated\"><conditions>"
+        "<configid>7c1d2f0a-3b4e-4c55-9a21-5d0e8f6b1a90</configid>"
+        "<launchaltitude>120.0</launchaltitude><launchlatitude>52.9</launchlatitude>"
+        "<launchlongitude>-1.2</launchlongitude>"
+        "<wind model=\"average\"><speed>7.0</speed><direction>1.5707963267948966</direction>"
+        "<standarddeviation>0.7</standarddeviation></wind>"
+        "<wind model=\"multilevel\" altituderef=\"agl\">"
+        "<windlevel altitude=\"300.0\" speed=\"6.0\" direction=\"3.141592653589793\" "
+        "standarddeviation=\"0.5\"/>"
+        "<windlevel altitude=\"0.0\" speed=\"2.0\" direction=\"1.5707963267948966\" "
+        "standarddeviation=\"0.2\"/></wind>"
+        "<windmodeltype>MultiLevel</windmodeltype>"
+        "<atmosphere model=\"extendedisa\"><basetemperature>280.15</basetemperature>"
+        "<basepressure>100200.0</basepressure></atmosphere>"
+        "</conditions></simulation></simulations>")
+
+    def load(self, folder, *options):
+        path = edited_demo(folder, self.SIMULATION)
+        args = cli.build_parser().parse_args([path, *options])
+        rocket, vehicle = cli.load_vehicle(args)
+        return args, rocket
+
+    def test_multilevel_wind_and_atmosphere_are_read_and_chosen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args, rocket = self.load(folder)
+            s = cli.make_settings(args, rocket)
+        self.assertEqual(s.weather.name, "multilayer")
+        self.assertEqual(s.weather.altitude_ref, "agl")
+        low, high = s.weather.levels
+        self.assertEqual((low.altitude, low.speed, low.deviation), (0.0, 2.0, 0.2))
+        self.assertAlmostEqual(low.direction, 90.0)
+        self.assertAlmostEqual(high.direction, 180.0)
+        self.assertEqual((s.weather.temperature, s.weather.pressure), (280.15, 100200.0))
+        self.assertEqual((rocket.conditions["latitude"], rocket.conditions["longitude"]), (52.9, -1.2))
+
+    def test_options_override_the_design(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for options, expected in ((("--wind", "3"), "basic"), (("--weather", "basic"), "basic")):
+                args, rocket = self.load(folder, *options)
+                self.assertIsNone(cli.make_settings(args, rocket).weather, expected)
+            args, rocket = self.load(folder, "--wind-levels", "0,1,0", "100,2,90,0.5",
+                                     "--launch-temp", "5", "--altitude-ref", "msl")
+            weather = cli.make_settings(args, rocket).weather
+        self.assertEqual([level.speed for level in weather.levels], [1.0, 2.0])
+        self.assertAlmostEqual(weather.temperature, 278.15)
+        self.assertEqual(weather.altitude_ref, "msl")
+
+    def test_multilayer_without_levels_is_refused(self):
+        args = cli.build_parser().parse_args([jobs.EXAMPLE, "--weather", "multilayer"])
+        rocket, _ = cli.load_vehicle(args)
+        with self.assertRaisesRegex(ValueError, "wind levels"):
+            cli.make_settings(args, rocket)
+
+    def test_basic_ignores_the_designs_levels_and_atmosphere(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args, rocket = self.load(folder, "--weather", "basic")
+            s = cli.make_settings(args, rocket)
+        self.assertEqual((s.wind, s.wind_from, s.weather), (7.0, 270.0, None))
+
+
+class Files(unittest.TestCase):
+    def test_wind_levels_from_text_and_csv(self):
+        expected = ((0.0, 3.0, 270.0, 0.0), (500.0, 6.0, 280.0, 0.6))
+        self.assertEqual(wd.parse_levels(["0,3,270", "500,6,280,0.6"]), expected)
+        self.assertEqual(wd.parse_levels(["0 3 270; 500 6 280 0.6"]), expected)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "levels.csv")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("altitude_m,speed,from,sd\n0,3,270\n500,6,280,0.6\n")
+            self.assertEqual(wd.parse_levels([path]), expected)
+        for bad in (["0,3"], ["0,three,270"], ["0,-1,270"], [""]):
+            with self.assertRaises(wd.WeatherError):
+                wd.parse_levels(bad)
+
+    def test_custom_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "day.csv")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("altitude_m,temperature_c,wind_speed_ms,wind_from_deg\n"
+                             "1000,0,10,270\n0,0,2,270\n")
+            p = wd.read_custom(path)
+        np.testing.assert_allclose(p.altitude, [0, 1000])
+        np.testing.assert_allclose(p.temperature, 273.15)  # zero degrees is a value, not a blank
+        np.testing.assert_allclose(p.pressure, wx.standard(p.altitude)[1])
+        np.testing.assert_allclose(p.east, [2, 10])
+        temp, pressure, east, _ = p.on_grid(np.array([500.0, 1000.0, 2500.0, 9000.0]))
+        np.testing.assert_allclose(east, [6, 10, 10, 10])  # the wind is held above the data
+        self.assertAlmostEqual(temp[-1], float(wx.standard(np.float64(9000))[0]))  # air returns
+        self.assertAlmostEqual(temp[1], 273.15)
+
+    def test_sounding_page(self):
+        def line(*cells):
+            return "".join(f"{c:>7}" for c in cells)
+
+        for speed_name, unit, factor in (("SPED", "m/s", 1.0), ("SKNT", "knot", 0.514444)):
+            page = "\n".join([
+                "<html><h2>Observations for Station 03354 at 12 UTC 04 Dec 2026</h2><pre>",
+                "-" * 77, line("PRES", "HGHT", "TEMP", "DWPT", "RELH", "MIXR", "DRCT", speed_name),
+                line("hPa", "m", "C", "C", "%", "g/kg", "deg", unit), "-" * 77,
+                line(1022.0, 119, 8.9, 8.9, 100, 7.01, 180, 2.0),
+                line(1000.0, 300, 7.0, "", "", "", "", ""),  # no wind on this line
+                line(900.0, 1150, 3.0, 1.0, 80, 5.0, 180, 10.0), "</pre></html>"])
+            p, heading = wd.parse_sounding(page)
+            self.assertEqual(heading, "balloon sounding from Watnall, Nottingham at 12 UTC 04 Dec 2026")
+            np.testing.assert_allclose(p.altitude, [119, 300, 1150])
+            np.testing.assert_allclose(p.pressure, [102200, 100000, 90000])
+            self.assertAlmostEqual(p.north[0], 2.0 * factor, places=6)  # from the south
+            self.assertTrue(2.0 * factor < p.north[1] < 10.0 * factor)
+        with self.assertRaises(wd.WeatherError):
+            wd.parse_sounding("<html>Can't get observations</html>")
+
+    def test_forecast_answer(self):
+        data = json.loads(open_meteo(NOW, levels=(1000, 925, 850, 700), members=2))
+        profiles, elevation = wd.parse_open_meteo(data, NOW, levels=(1000, 925, 850, 700))
+        self.assertEqual(elevation, 100.0)
+        self.assertEqual([p.label for p in profiles], ["control", "member 1", "member 2"])
+        np.testing.assert_allclose(profiles[0].altitude, [110, 780, 1500, 3000])  # 1000 hPa is underground
+        self.assertAlmostEqual(math.hypot(profiles[2].east[0], profiles[2].north[0]), 4.0)
+        with self.assertRaisesRegex(wd.WeatherError, "nothing for"):
+            wd.parse_open_meteo(data, NOW + dt.timedelta(hours=1), levels=(925,))
+
+
+class Downloads(unittest.TestCase):
+    def request(self, source="forecast", model="auto", hours=20, **extra):
+        when = NOW + dt.timedelta(hours=hours)
+        return wd.Request(source, model, f"{when:%Y-%m-%d %H}:00", 52.9, -1.2, **extra), when
+
+    def test_near_forecast_joins_the_ukv_and_global_models(self):
+        request, when = self.request()
+        service, warnings = Service(when), []
+        weather, elevation = wd.download(request, warnings, service, NOW)
+        self.assertIn("UKV", weather.source)
+        self.assertIn("global model above 6 km", weather.source)
+        self.assertEqual((elevation, warnings), (100.0, []))
+        altitude = weather.profiles[0].altitude
+        self.assertEqual(list(altitude), sorted(altitude))
+        self.assertIn(6000.0, altitude)
+
+    def test_outside_the_ukv_the_global_model_is_used(self):
+        request, when = self.request()
+        weather, _ = wd.download(request, warnings := [], Service(when, ukv_covers=False), NOW)
+        self.assertIn("global 10 km", weather.source)
+        self.assertIn("UKV", warnings[0])
+
+    def test_model_follows_the_lead_time(self):
+        for hours, expected in ((20, ("ukv", "ukmo")), (100, ("ukmo", "gfs")), (300, ("gfs",))):
+            self.assertEqual(wd.forecast_choices("auto", NOW + dt.timedelta(hours=hours), NOW),
+                             expected)
+        with self.assertRaisesRegex(wd.WeatherError, "past"):
+            wd.forecast_choices("auto", NOW - dt.timedelta(days=9), NOW)
+
+    def test_ensemble_and_past(self):
+        request, when = self.request("ensemble")
+        service = Service(when)
+        weather, _ = wd.download(request, [], service, NOW)
+        self.assertEqual(weather.members, 4)
+        self.assertIn("ecmwf_ifs025_ensemble", service.urls[0])
+        request, when = self.request("past", hours=-2000)
+        service = Service(when)
+        wd.download(request, [], service, NOW)
+        self.assertIn("historical-forecast-api", service.urls[0])
+        self.assertIn("start_date", service.urls[0])
+        with self.assertRaisesRegex(wd.WeatherError, "balloon"):
+            wd.download(self.request("past", hours=-60000)[0], [], service, NOW)
+
+    def test_a_download_is_kept_and_reused(self):
+        request, when = self.request()
+        with tempfile.TemporaryDirectory() as folder:
+            service, said = Service(when), []
+            first, _ = wd.obtain(request, folder, [], say=said.append, get=service, now=NOW)
+            asked = len(service.urls)
+            again, elevation = wd.obtain(request, folder, [], say=said.append, get=service, now=NOW)
+            self.assertEqual(len(service.urls), asked)
+            self.assertIn("already saved", said[-1])
+            np.testing.assert_allclose(again.profiles[0].east, first.profiles[0].east, atol=1e-4)
+            self.assertEqual((again.source, elevation), (first.source, 100.0))
+            wd.obtain(request, folder, [], refresh=True, say=said.append, get=service, now=NOW)
+            self.assertEqual(len(service.urls), 2 * asked)
+            saved = os.path.join(folder, wd.SAVED)
+            with tempfile.TemporaryDirectory() as other:
+                reread, _ = wd.obtain(wd.Request("saved", file=saved), other, [])
+                self.assertEqual(reread.source, first.source)
+                self.assertTrue(os.path.isfile(os.path.join(other, wd.SAVED)))
+
+    def test_sounding_time_and_station(self):
+        self.assertEqual(wd.nearest_station(52.9, -1.2), "03354")
+        self.assertEqual(wd.nearest_station(50.1, -5.2), "03808")
+        past = dt.datetime(2026, 6, 10, 15)
+        self.assertEqual(wd.sounding_time(past, NOW), dt.datetime(2026, 6, 10, 12))
+        self.assertEqual(wd.sounding_time(NOW, NOW), dt.datetime(2026, 6, 14, 0))
+        with self.assertRaises(wd.WeatherError):
+            wd.sounding_time(NOW + dt.timedelta(days=3), NOW)
+
+    def test_only_web_addresses_are_fetched(self):
+        with self.assertRaisesRegex(wd.WeatherError, "web address"):
+            wd.fetch("file:///etc/passwd")
+
+    def test_times(self):
+        self.assertEqual(wd.parse_time("2026-06-14 13:40"), dt.datetime(2026, 6, 14, 14))
+        self.assertEqual(wd.parse_time("2026-06-14T13:00Z"), dt.datetime(2026, 6, 14, 13))
+        self.assertEqual(wd.parse_time("2026-06-14"), dt.datetime(2026, 6, 14, 12))
+        with self.assertRaises(wd.WeatherError):
+            wd.parse_time("tomorrow")
+
+
+class Advanced(unittest.TestCase):
+    def test_constant_profile_flies_like_basic(self):
+        vehicle = demo_vehicle()
+        basic = run_study(vehicle, Settings(runs=1, **{**QUIET, "wind": 5.0}))
+        advanced = run_study(vehicle, Settings(runs=1, weather=wx.Advanced((profile(5.0),)), **QUIET))
+        np.testing.assert_allclose(advanced.info["apogee"], basic.info["apogee"], rtol=1e-4)
+        np.testing.assert_allclose(advanced.info["end_east"], basic.info["end_east"], rtol=1e-3)
+
+    def test_scatter_and_gusts(self):
+        s = Settings(runs=20, wind_sigma=1.0, wind_dir_sigma=20.0, turbulence=0.1,
+                     weather=wx.Advanced((profile(5.0),)))
+        inputs = draw_inputs(demo_vehicle(), s)
+        field = wx.make_field(s, inputs, np.arange(21))
+        winds = np.stack([field.wind(t, np.full(21, 100.0)) for t in np.arange(0, 10, 0.5)])
+        np.testing.assert_allclose(winds[:, 0, 0], 5.0, atol=1e-9)
+        speed, source = wx.reference_wind(s, inputs)
+        self.assertGreater(speed.std(), 0.5)
+        self.assertGreater(np.degrees(source).std(), 8)
+
+    def test_each_run_flies_one_ensemble_member(self):
+        members = tuple(profile(speed, label=f"m{speed}") for speed in (2.0, 5.0, 9.0))
+        s = Settings(runs=7, weather=wx.Advanced(members), **QUIET)
+        vehicle = demo_vehicle()
+        study = run_study(vehicle, s)
+        np.testing.assert_array_equal(study.inputs.member, [0, 1, 2, 0, 1, 2, 0, 1])
+        np.testing.assert_allclose(study.inputs.wind_speed, np.array([2, 5, 9])[study.inputs.member])
+        np.testing.assert_allclose(study.metrics["weather_member"], study.inputs.member)
+        for _, quiet in breakdown(vehicle, s, 3):
+            np.testing.assert_array_equal(quiet.inputs.member, 0)
+
+
+class Chart(unittest.TestCase):
+    def flown(self, weather, runs=8, **settings):
+        s = Settings(runs=runs, weather=weather, **{**QUIET, **settings})
+        return charts.WeatherSpread.of(run_study(demo_vehicle(), s))
+
+    def drawn(self, spread, view="all"):
+        """The legend and the words in the panels of the weather chart."""
+        figure = charts.figure_weather(spread, view)
+        legend = [t.get_text() for t in figure.legends[0].get_texts()]
+        words = [t.get_text() for axis in figure.axes for t in axis.texts]
+        plt.close(figure)
+        return legend, words
+
+    def test_without_scatter_there_is_no_spread(self):
+        spread = self.flown(one_level(5.0, 270.0))
+        self.assertFalse(spread.varies)
+        self.assertIn("no spread", spread.explanation())
+        nominal, (_, median, _) = spread.lines["speed"]
+        np.testing.assert_allclose([nominal, median], 5.0)
+        np.testing.assert_allclose(spread.lines["direction"][0], 270.0)
+        self.assertAlmostEqual(spread.lines["temperature"][0][0], 15.0, places=6)
+        self.assertNotIn("5th to 95th percentile", self.drawn(spread)[0])
+
+    def test_each_choice_of_the_display_menu(self):
+        spread = self.flown(one_level(5.0, 270.0), runs=30, wind_sigma=1.0, wind_dir_sigma=10.0)
+        self.assertTrue(spread.varies)
+        self.assertNotIn("no spread", spread.explanation())
+        _, (low, median, high) = spread.lines["speed"]
+        self.assertTrue(np.all(low < median) and np.all(median < high))
+        apogee = f"median apogee ({spread.apogee:.0f} m)"
+        self.assertEqual(self.drawn(spread)[0], ["5th to 95th percentile", "median run",
+                                                 "no scatter (nominal)", apogee])
+        self.assertEqual(self.drawn(spread, "without_percentiles")[0],
+                         ["median run", "no scatter (nominal)", apogee])
+        self.assertEqual(self.drawn(spread, "median_only")[0], ["median run", apogee])
+        self.assertGreater(spread.heights[-1], spread.apogee)
+
+    def test_direction_carries_on_past_north(self):
+        levels = (wx.Level(0, 3, 350), wx.Level(100, 3, 10))
+        spread = self.flown(wx.Multilayer(levels, "agl"), runs=40, wind_dir_sigma=10.0)
+        self.assertIn(100.0, spread.heights)  # the corner at the level
+        nominal, (low, median, high) = spread.lines["direction"]
+        for line in (nominal, low, median, high):
+            self.assertLess(np.abs(np.diff(line)).max(), 5)  # no jump from 360 to 0
+        self.assertAlmostEqual(nominal[0] % 360, 350.0)
+        self.assertAlmostEqual(nominal[-1] % 360, 10.0)
+        np.testing.assert_allclose(median, nominal, atol=8)
+        self.assertTrue(np.all(low <= median) and np.all(median <= high))
+        self.assertLess((high - low).max(), 60)
+
+    def test_calm_air_has_no_direction(self):
+        spread = self.flown(wx.Advanced((wx.standard_profile(),), "calm"), runs=2)
+        self.assertEqual(self.drawn(spread)[1], ["calm: no direction"])
+
+
+class Reports(unittest.TestCase):
+    def run_cli(self, *arguments):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli.main(list(arguments))
+        return output.getvalue()
+
+    def test_multilayer_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text = self.run_cli("--demo", "--runs", "4", "--no-breakdown", "--weather", "multilayer",
+                                "--wind-levels", "0,3,270,0.3", "100,6,300,0.5", "--altitude-ref",
+                                "agl", "-o", folder)
+            report = files.parse_report(os.path.join(folder, "report.html"))
+            self.assertTrue(os.path.isfile(os.path.join(folder, "weather.png")))
+        self.assertEqual([c[2] for c in report.charts()][1], "weather")
+        self.assertEqual(report.views("weather"), {"without_percentiles", "median_only"})
+        self.assertIn("Weather: multilayer, 2 wind levels", text)
+        self.assertIn("past the highest wind level", " ".join(report.warnings))
+        settings = dict(report.table("Settings")[1])
+        self.assertIn("multilayer", settings["weather"])
+        self.assertIn("wind at 100 m AGL", settings)
+        self.assertNotIn("turbulence", settings)
+
+    def test_basic_report_has_no_weather_chart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.run_cli("--demo", "--runs", "2", "--no-breakdown", "-o", folder)
+            report = files.parse_report(os.path.join(folder, "report.html"))
+        self.assertNotIn("weather", [c[2] for c in report.charts()])
+
+    def test_saved_ensemble_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "weather.json")
+            members = tuple(profile(speed) for speed in (2.0, 5.0, 9.0))
+            wd.save(path, wx.Advanced(members, "a test ensemble"), wd.Request("ensemble"), 80.0)
+            out = os.path.join(folder, "out")
+            text = self.run_cli("--demo", "--runs", "6", "--no-breakdown", "--weather", "advanced",
+                                "--weather-file", path, "-o", out)
+            header, rows = files.read_runs(os.path.join(out, "runs.csv"))
+            self.assertTrue(os.path.isfile(os.path.join(out, "weather.json")))
+            report = files.parse_report(os.path.join(out, "report.html"))
+        self.assertIn("a test ensemble, 3 members", text)
+        self.assertIn("taken from the weather model's ground: 80 m", text)
+        self.assertIn("weather_member", header)
+        self.assertIn("a test ensemble", dict(report.table("Settings")[1])["weather"])
+
+
+class Form(unittest.TestCase):
+    def test_multilayer_form(self):
+        form = jobs.default_form()
+        form.update(weather="multilayer", wind="4", wind_sigma="1", wind_levels="0, 3, 270\n\n200 5 280 1",
+                    launch_temp="8", weather_source="forecast", lat="1", lon="2")
+        args = jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out"))
+        self.assertEqual((args.weather, args.wind, args.wind_sigma, args.launch_temp),
+                         ("multilayer", None, 1.0, 8.0))
+        self.assertEqual(wd.parse_levels(args.wind_levels)[1], (200.0, 5.0, 280.0, 1.0))
+        self.assertEqual((args.weather_source, args.lat), (None, None))  # not this model's
+
+    def test_advanced_form(self):
+        form = jobs.default_form()
+        form.update(weather="advanced", weather_source="ensemble", lat="52.9", lon="-1.2",
+                    launch_date="2026-06-14 13:00", weather_refresh=True, turbulence="5")
+        args = jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out dir"))
+        self.assertEqual((args.weather_source, args.lat, args.lon, args.turbulence),
+                         ("ensemble", 52.9, -1.2, 5.0))
+        self.assertTrue(args.weather_refresh)
+
+    def test_mistakes_are_named_as_in_the_window(self):
+        for changes, expected in ((dict(weather="advanced", lat="52.9"), "Latitude"),
+                                  (dict(weather="advanced", launch_date="soon"), "Date and time"),
+                                  (dict(weather="multilayer", wind_levels="0 3"), "Wind levels"),
+                                  (dict(weather="multilayer", launch_temp="warm"),
+                                   "Launch temperature")):
+            form = jobs.default_form()
+            form.update(changes)
+            with self.assertRaisesRegex(ValueError, expected):
+                jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out"))
+
+    def test_summary(self):
+        form = jobs.default_form()
+        design = {"wind_model": "multilevel", "wind_levels": ((0, 1, 0, 0), (9, 1, 0, 0)),
+                  "latitude": 28.61, "longitude": -80.6}
+        self.assertEqual(jobs.weather_summary(form, design), "auto: multilayer, the design's 2 wind levels")
+        self.assertIn("auto: basic", jobs.weather_summary(form, {}))
+        form["weather"] = "advanced"
+        self.assertIn("needs a latitude", jobs.weather_summary(form, design))
+
+    def test_only_the_settings_of_the_source_are_sent(self):
+        form = jobs.default_form()
+        form.update(weather="advanced", weather_source="custom", weather_file="w.csv",
+                    launch_date="soon", lat="52", weather_model="ecmwf", station="03354")
+        self.assertEqual(jobs.weather_arguments(form),
+                         ["--weather-source=custom", "--weather-file=w.csv"])
+        form.update(weather_source="sounding", weather_file="", launch_date="", lat="52", lon="-1",
+                    station="")
+        self.assertEqual(jobs.weather_arguments(form),
+                         ["--weather-source=sounding", "--lat=52", "--lon=-1"])
+        form["station"] = "03354"
+        self.assertEqual(jobs.weather_arguments(form),
+                         ["--weather-source=sounding", "--station=03354"])
+
+    def test_blank_source_is_worked_out_from_the_file(self):
+        for file, source in (("", "forecast"), ("a/weather.json", "saved"), ("w.CSV", "custom"),
+                             ("page.html", "sounding")):
+            self.assertEqual(jobs.effective_source({"weather_file": file}), source)
+
+    def test_level_rows(self):
+        rows = jobs.split_levels("0 3 270; 100,5,280,1")
+        self.assertEqual(rows, [["0", "3", "270", ""], ["100", "5", "280", "1"]])
+        self.assertEqual(jobs.join_levels(rows + [[""] * 4]), "0,3,270\n100,5,280,1")
+        gap = ["0", "", "270", "0.3"]  # the other cells must not move up into the gap
+        self.assertEqual(jobs.split_levels(jobs.join_levels([gap])), [gap])
+        self.assertIn("needs", jobs.level_row_problem(gap))
+        self.assertIn("negative", jobs.level_row_problem(["0", "-1", "", ""]))
+        self.assertIn("not a number", jobs.level_row_problem(["0", "1,5", "270", ""]))
+        self.assertEqual(jobs.level_row_problem([""] * 4), "")
+
+    def test_why_a_design_has_no_site(self):
+        self.assertIn("holds no launch site", jobs.design_site({})[1])  # loaded, but bare
+        self.assertIn("no design is loaded", jobs.design_site({}, False)[1])
+        self.assertIn("Florida", jobs.design_site({"latitude": 28.61, "longitude": -80.6})[1])
+
+    def test_box_checks(self):
+        self.assertIn("together", jobs.field_problem("lon", {"lat": "52"}))
+        self.assertIn("between", jobs.field_problem("lat", {"lat": "99"}))
+        self.assertIn("date", jobs.field_problem("launch_date", {"launch_date": "soon"}))
+        self.assertEqual(jobs.field_problem("launch_temp", {"launch_temp": "8"}), "")
+        now = dt.datetime(2026, 6, 10, 12)
+        for source, date, expected in (("forecast", "2026-06-01", "Past forecast"),
+                                       ("forecast", "2026-06-12", ""), ("past", "", "needs a date"),
+                                       ("past", "2020-01-01", "run from"),
+                                       ("sounding", "2026-07-01", "only exist for the past")):
+            warning = jobs.date_warning({"weather_source": source, "launch_date": date}, now)
+            self.assertIn(expected, warning) if expected else self.assertEqual(warning, "")
+
+    def test_date_boxes_and_uk_time(self):
+        self.assertEqual(jobs.split_date("2026-06-14 13:00"), ("2026-06-14", "13"))
+        self.assertEqual(jobs.split_date("soon"), ("soon", ""))
+        self.assertEqual(jobs.join_date("2026-06-14", "7"), "2026-06-14 07:00")
+        self.assertEqual(jobs.join_date("", "7"), "")
+        for utc, hour, zone in ((dt.datetime(2026, 3, 29, 0), 0, "GMT"),
+                                (dt.datetime(2026, 3, 29, 1), 2, "BST"),
+                                (dt.datetime(2026, 10, 25, 0), 1, "BST"),
+                                (dt.datetime(2026, 10, 25, 1), 1, "GMT")):
+            local, name = jobs.uk_time(utc)
+            self.assertEqual((local.hour, name), (hour, zone))
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_window_shows_what_the_source_uses(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            dialog = app.simulate.set_up_weather()
+            dialog.vars["weather"].set("advanced")
+            expected = {"forecast": {"date", "site", "lat", "lon", "model", "refresh"},
+                        "sounding": {"date", "site", "lat", "lon", "station", "file", "refresh"},
+                        "custom": {"file"}, "saved": {"file"}, "standard": set()}
+            for source, rows in expected.items():
+                dialog.vars["weather_source"].set(source)
+                app.update()
+                shown = {name for name, widgets in dialog.rows.items()
+                         if widgets[0].winfo_manager()}
+                self.assertEqual(shown, rows | {"source"}, source)
+            dialog.vars["weather_source"].set("forecast")
+            dialog.vars["weather_model"].set("ukv")
+            dialog.vars["weather_source"].set("ensemble")  # which has no UKV
+            self.assertEqual(dialog.vars["weather_model"].get(), "")
+            self.assertEqual(dialog.model_box.get(), "Automatic: ECMWF")
+            dialog.site.set(wd.SITES["ears"][0])
+            dialog.pick_site()
+            self.assertIn("EARS", dialog.summary.cget("text"))
+            dialog.date.set("2026-06-14")
+            dialog.hour.set("13")
+            self.assertEqual(dialog.vars["launch_date"].get(), "2026-06-14 13:00")
+            dialog.vars["lat"].set("north")
+            dialog.accept()  # refused, with the mistake marked
+            self.assertTrue(dialog.winfo_exists())
+            self.assertIn("not a number", dialog.notes["lat"].cget("text"))
+            dialog.use_now()
+            dialog.vars["lat"].set("52")
+            dialog.accept()
+            self.assertEqual(app.simulate.vars["weather_source"].get(), "ensemble")
+            self.assertEqual(app.simulate.vars["launch_date"].get(), "")
+
+            dialog = app.simulate.set_up_weather()
+            box = dialog.rows["source"][1]
+            box.set("My CSV file")  # picking from the list, as with the mouse
+            box.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(dialog.vars["weather_source"].get(), "custom")
+            dialog.vars["weather"].set("multilayer")
+            dialog.set_levels("0,3,270")
+            dialog.add_level()
+            for cell, text in zip(dialog.level_cells[1], ("200", "5", "280")):
+                cell.set(text)
+            dialog.remove_level(0)
+            self.assertEqual(dialog.level_text(), "200,5,280")
+            dialog.remove_level(0)
+            self.assertEqual((len(dialog.level_cells), dialog.level_text()), (1, ""))
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_weather_window(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            tab = app.simulate
+            dialog = tab.set_up_weather()
+            dialog.vars["weather"].set("multilayer")
+            dialog.set_levels("0,3,270; 100,5,280")
+            dialog.accept()
+            self.assertEqual(tab.vars["wind_levels"].get(), "0,3,270\n100,5,280")
+            self.assertEqual(tab.weather_note.cget("text"), "2 typed wind levels")
+            self.assertTrue(tab.boxes["wind"].instate(["disabled"]))
+            self.assertFalse(tab.boxes["wind_sigma"].instate(["disabled"]))
+            tab.reset()
+            self.assertEqual(app.form()["weather"], "auto")
+            self.assertFalse(tab.boxes["wind"].instate(["disabled"]))
+        finally:
+            app.destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()

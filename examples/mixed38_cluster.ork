@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<openrocket version="1.9" creator="ClusterDuck sanity test">
+  <rocket>
+    <name>Mixed 38 mm cluster test (I1299N + I600R + I284W)</name>
+    <motorconfiguration configid="b2f7a3c1-6d4e-4f8a-9c0b-1a2d3e4f5a6b" default="true">
+      <name>I1299N + I600R + I284W</name>
+    </motorconfiguration>
+    <referencetype>maximum</referencetype>
+    <subcomponents>
+      <stage>
+        <name>Sustainer</name>
+        <subcomponents>
+          <nosecone>
+            <name>Nose cone</name>
+            <material type="bulk" density="1050.0">ABS</material>
+            <length>0.42</length>
+            <thickness>0.0025</thickness>
+            <shape>ogive</shape>
+            <shapeparameter>1.0</shapeparameter>
+            <aftradius>0.0508</aftradius>
+            <aftshoulderradius>0.049</aftshoulderradius>
+            <aftshoulderlength>0.08</aftshoulderlength>
+            <aftshoulderthickness>0.002</aftshoulderthickness>
+            <aftshouldercapped>true</aftshouldercapped>
+          </nosecone>
+          <bodytube>
+            <name>Airframe 4 inch</name>
+            <material type="bulk" density="1850.0">Fiberglass</material>
+            <length>1.40</length>
+            <thickness>0.0016</thickness>
+            <radius>0.0508</radius>
+            <subcomponents>
+              <masscomponent>
+                <name>Payload</name>
+                <axialoffset method="top">0.10</axialoffset>
+                <packedlength>0.25</packedlength>
+                <packedradius>0.04</packedradius>
+                <mass>1.5</mass>
+              </masscomponent>
+              <masscomponent>
+                <name>Parachute and harness</name>
+                <axialoffset method="top">0.40</axialoffset>
+                <packedlength>0.25</packedlength>
+                <packedradius>0.045</packedradius>
+                <mass>0.35</mass>
+              </masscomponent>
+              <masscomponent>
+                <name>Avionics bay</name>
+                <axialoffset method="top">0.65</axialoffset>
+                <packedlength>0.20</packedlength>
+                <packedradius>0.045</packedradius>
+                <mass>0.40</mass>
+              </masscomponent>
+              <railbutton>
+                <name>Forward rail button</name>
+                <axialoffset method="top">0.70</axialoffset>
+                <radialdirection>45.0</radialdirection>
+                <outerdiameter>0.016</outerdiameter>
+                <height>0.012</height>
+              </railbutton>
+              <railbutton>
+                <name>Aft rail button</name>
+                <axialoffset method="bottom">-0.04</axialoffset>
+                <radialdirection>45.0</radialdirection>
+                <outerdiameter>0.016</outerdiameter>
+                <height>0.012</height>
+              </railbutton>
+              <trapezoidfinset>
+                <name>Fins</name>
+                <fincount>4</fincount>
+                <axialoffset method="bottom">0.0</axialoffset>
+                <material type="bulk" density="1850.0">G10</material>
+                <thickness>0.0032</thickness>
+                <crosssection>rounded</crosssection>
+                <rootchord>0.25</rootchord>
+                <tipchord>0.12</tipchord>
+                <sweeplength>0.12</sweeplength>
+                <height>0.13</height>
+              </trapezoidfinset>
+              <innertube>
+                <name>Tube A (I1299N)</name>
+                <axialoffset method="bottom">0.0</axialoffset>
+                <material type="bulk" density="1850.0">Fiberglass</material>
+                <length>0.38</length>
+                <outerradius>0.02055</outerradius>
+                <thickness>0.0012</thickness>
+                <radialposition>0.026</radialposition>
+                <radialdirection>90.0</radialdirection>
+                <motormount>
+                  <ignitionevent>automatic</ignitionevent>
+                  <ignitiondelay>0.0</ignitiondelay>
+                  <overhang>0.008</overhang>
+                  <motor configid="b2f7a3c1-6d4e-4f8a-9c0b-1a2d3e4f5a6b">
+                    <type>reload</type>
+                    <manufacturer>AeroTech</manufacturer>
+                    <designation>I1299N</designation>
+                    <diameter>0.038</diameter>
+                    <length>0.249</length>
+                  </motor>
+                </motormount>
+              </innertube>
+              <innertube>
+                <name>Tube B (I600R)</name>
+                <axialoffset method="bottom">0.0</axialoffset>
+                <material type="bulk" density="1850.0">Fiberglass</material>
+                <length>0.38</length>
+                <outerradius>0.02055</outerradius>
+                <thickness>0.0012</thickness>
+                <radialposition>0.026</radialposition>
+                <radialdirection>210.0</radialdirection>
+                <motormount>
+                  <ignitionevent>automatic</ignitionevent>
+                  <ignitiondelay>0.0</ignitiondelay>
+                  <overhang>0.008</overhang>
+                  <motor configid="b2f7a3c1-6d4e-4f8a-9c0b-1a2d3e4f5a6b">
+                    <type>reload</type>
+                    <manufacturer>AeroTech</manufacturer>
+                    <designation>I600R</designation>
+                    <diameter>0.038</diameter>
+                    <length>0.345</length>
+                  </motor>
+                </motormount>
+              </innertube>
+              <innertube>
+                <name>Tube C (I284W)</name>
+                <axialoffset method="bottom">0.0</axialoffset>
+                <material type="bulk" density="1850.0">Fiberglass</material>
+                <length>0.38</length>
+                <outerradius>0.02055</outerradius>
+                <thickness>0.0012</thickness>
+                <radialposition>0.026</radialposition>
+                <radialdirection>330.0</radialdirection>
+                <motormount>
+                  <ignitionevent>automatic</ignitionevent>
+                  <ignitiondelay>0.0</ignitiondelay>
+                  <overhang>0.008</overhang>
+                  <motor configid="b2f7a3c1-6d4e-4f8a-9c0b-1a2d3e4f5a6b">
+                    <type>reload</type>
+                    <manufacturer>AeroTech</manufacturer>
+                    <designation>I284W</designation>
+                    <diameter>0.038</diameter>
+                    <length>0.299</length>
+                  </motor>
+                </motormount>
+              </innertube>
+              <centeringring>
+                <name>Aft ring</name>
+                <axialoffset method="bottom">-0.01</axialoffset>
+                <material type="bulk" density="700.0">Plywood</material>
+                <length>0.005</length>
+              </centeringring>
+              <centeringring>
+                <name>Mid ring</name>
+                <axialoffset method="bottom">-0.19</axialoffset>
+                <material type="bulk" density="700.0">Plywood</material>
+                <length>0.005</length>
+              </centeringring>
+              <centeringring>
+                <name>Forward ring</name>
+                <axialoffset method="bottom">-0.37</axialoffset>
+                <material type="bulk" density="700.0">Plywood</material>
+                <length>0.005</length>
+              </centeringring>
+            </subcomponents>
+          </bodytube>
+        </subcomponents>
+      </stage>
+    </subcomponents>
+  </rocket>
+  <simulations/>
+</openrocket>
