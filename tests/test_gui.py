@@ -9,8 +9,15 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from clusterduck import cli, files  # noqa: E402
+# the window keeps its settings in a folder of its own while testing, with the safety notice
+# already accepted, so it does not wait for an answer
+CONFIG = tempfile.TemporaryDirectory()
+os.environ["CLUSTERDUCK_CONFIG_DIR"] = CONFIG.name
+
+from clusterduck import cli, files, safety  # noqa: E402
 from clusterduck.gui import jobs  # noqa: E402
+
+safety.acknowledge()
 
 try:
     import tkinter
@@ -110,6 +117,10 @@ class Reports(unittest.TestCase):
         self.assertEqual(self.code, 0, "\n".join(self.lines))
         self.assertIn("Simulating: 7/7 runs", [line.strip() for line in self.lines])
         self.assertTrue(os.path.samefile(self.job.report, self.path))
+        self.assertIn(f"{safety.TITLE}: {safety.SHORT}", [line.strip() for line in self.lines])
+
+    def test_report_carries_the_safety_notice(self):
+        self.assertEqual(files.parse_report(self.path).safety, list(safety.POINTS))
 
     def test_report_reads_back(self):
         report = files.parse_report(self.path)
@@ -306,3 +317,52 @@ class DesignScreen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SafetyNotice(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.saved = os.environ["CLUSTERDUCK_CONFIG_DIR"]
+        os.environ["CLUSTERDUCK_CONFIG_DIR"] = self.folder.name
+
+    def tearDown(self):
+        os.environ["CLUSTERDUCK_CONFIG_DIR"] = self.saved
+        self.folder.cleanup()
+
+    def test_acceptance_is_remembered(self):
+        self.assertFalse(safety.acknowledged())
+        safety.acknowledge()
+        self.assertTrue(safety.acknowledged())
+
+    def test_an_older_or_damaged_acceptance_asks_again(self):
+        for text in ('{"version": 0}', "not json", "[1]"):
+            write(os.path.join(self.folder.name, "safety.json"), text)
+            self.assertFalse(safety.acknowledged(), text)
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_window_asks_once(self):
+        from clusterduck.gui.app import App
+        from clusterduck.gui.safety_dialog import SafetyDialog
+
+        app = App()
+        app.withdraw()
+        try:
+            app.update()
+            time.sleep(0.3)
+            app.update()
+            notices = [w for w in app.winfo_children() if isinstance(w, SafetyDialog)]
+            self.assertEqual(len(notices), 1)
+            self.assertTrue(notices[0].first)
+            notices[0].accept()
+            self.assertTrue(safety.acknowledged())
+        finally:
+            app.destroy()
+        app = App()
+        app.withdraw()
+        try:
+            app.update()
+            time.sleep(0.3)
+            app.update()
+            self.assertFalse([w for w in app.winfo_children() if isinstance(w, SafetyDialog)])
+        finally:
+            app.destroy()

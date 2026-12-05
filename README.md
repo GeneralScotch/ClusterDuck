@@ -4,6 +4,10 @@ Monte Carlo simulation of a clustered-motor OpenRocket design: how scattered
 ignition times and noisy thrust curves move the **centre of thrust**, and what
 that does to **angle of attack**, **stability** and the flight.
 
+> **Safety:** ClusterDuck estimates and compares flights; it does not show that a
+> rocket is safe to fly. You are responsible for every flight decision. Read the
+> [safety notice](#safety) before use.
+
 ## Setup
 
 Needs Python 3.9 or newer, with Tk (included in the python.org installer).
@@ -323,7 +327,24 @@ and canopy opening time are left out, as in OpenRocket's landing model; unlike
 OpenRocket, the Coriolis force is left out too. Mass and CG are estimated from the components unless the
 file holds an up-to-date saved simulation or you give `--dry-mass`/`--dry-cg`.
 Compare the printed mass, CG, CP and margin with OpenRocket before trusting the
-results. This is a risk-exploration tool, not a safety certification.
+results. See the [safety notice](#safety).
+
+## Safety
+
+* ClusterDuck estimates and compares flights. It cannot show that a rocket is
+  safe to fly, and it is not a safety certification or a substitute for a range
+  safety review or flight testing.
+* Its results have been checked against OpenRocket, not against real flight
+  data, and some known issues are still open: see
+  [STRESS_TEST_FINDINGS.md](STRESS_TEST_FINDINGS.md).
+* You are responsible for every flight decision. Follow your national rules and
+  safety codes (in the UK, the UKRA Safety Code and the CAA's rules; in the US,
+  the NAR or Tripoli safety codes) and your range safety officer.
+* ClusterDuck comes with no warranty, as set out in its [MIT licence](LICENSE);
+  its authors are not liable for any harm or damage from its use.
+
+The same notice heads every report, is printed by every command-line run, and is
+shown once when the window is first opened.
 
 ## Tests
 

@@ -56,3 +56,10 @@ Runs now fly past apogee to landing when the design has parachutes or streamers.
 
 - New `tests/test_recovery.py` and `tests/test_siteimage.py`; GUI and report tests updated for
   the new headline rows and charts.
+
+## Safety notice and licence
+
+- MIT licence added (`LICENSE`); the aerial images are not covered by it.
+- One safety notice (`clusterduck/safety.py`) now appears under the README's title and in a
+  new Safety section, in a highlighted box at the top of every report, on every command-line
+  run, and in the window: once on first opening (accept or quit) and as a footer link after.

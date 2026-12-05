@@ -168,6 +168,7 @@ class Report:
     design: str = ""
     subtitle: str = ""
     warnings: list = field(default_factory=list)
+    safety: list = field(default_factory=list)  # the safety notice's points
     headline: list = field(default_factory=list)  # (result, value, detail)
     sections: list = field(default_factory=list)
     data_token: str = ""  # names the chart data written with the report; older reports have none
@@ -295,6 +296,8 @@ class _Reader(HTMLParser):
                 section.text = section.text or text
         elif tag == "li" and "warn" in self.divs:
             report.warnings.append(self._take())
+        elif tag == "li" and "safety" in self.divs:
+            report.safety.append(self._take())
         elif tag in ("th", "td") and self.row is not None:
             self.row.append(self._take())
             self.row_is_header = tag == "th"

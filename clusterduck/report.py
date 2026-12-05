@@ -22,7 +22,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from . import chartdata, siteimage
+from . import chartdata, safety, siteimage
 from .chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, worst_run
 from .files import VIEWS, Layers, apply_view
 from .flight import LANDING, STATUS
@@ -1089,6 +1089,7 @@ img.small{max-width:640px;display:block}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;background:#fff;font-size:13px;font-variant-numeric:tabular-nums}
 td,th{border:1px solid #e7e7e7;padding:5px 10px;text-align:left}th{color:#666;font-weight:600}
+.safety{background:#fdecec;border:1px solid #d33;border-radius:8px;padding:10px 16px;margin-top:16px}
 .warn{background:#fff6e0;border:1px solid #fbb315;border-radius:8px;padding:10px 16px;margin-top:16px}
 .menu{position:sticky;top:0;z-index:2;background:#fff;border-bottom:1px solid #ddd;padding:8px 20px;
 font-size:14px}
@@ -1191,6 +1192,8 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
     parts = [f"<h1>Cluster ignition Monte Carlo: {html.escape(vehicle.rocket.name)}</h1>",
              f"<p>{s.runs} random runs (seed {s.seed}) compared with a nominal run without scatter. "
              f"Time zero is the first motor to light. Weather: {html.escape(describe(s))}.</p>"]
+    parts.append(f"<div class=safety><b>{safety.TITLE}</b><ul>"
+                 + "".join(f"<li>{html.escape(point)}</li>" for point in safety.POINTS) + "</ul></div>")
     if vehicle.warnings:
         parts.append("<div class=warn><b>Check these before trusting the numbers</b><ul>"
                      + "".join(f"<li>{html.escape(w)}</li>" for w in vehicle.warnings) + "</ul></div>")
@@ -1322,8 +1325,7 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
                  "launch rail is perfectly stiff and frictionless and holds the rocket completely "
                  "until the aft-most lug or button leaves it (the small pivoting possible with two "
                  "rail buttons after the front one leaves is ignored). Use the results to compare "
-                 "scenarios and spot risk, not as a substitute for a range safety review or flight "
-                 "testing.</p>")
+                 "scenarios and spot risk; see the safety notice at the top of this report.</p>")
 
     menu = ("<div class=menu><label for=view>Chart display</label><select id=view autocomplete=off>"
             + "".join(f"<option value={key}>{label}</option>" for key, label in VIEWS)

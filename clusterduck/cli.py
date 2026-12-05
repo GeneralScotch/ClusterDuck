@@ -31,6 +31,7 @@ from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, Settings, 
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
+from . import safety
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
 from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
@@ -399,6 +400,8 @@ def main(argv=None):
     if not os.path.isfile(args.design):
         parser.error(f"file not found: {args.design}")
 
+    print(f"  {safety.TITLE}: {safety.SHORT}")
+    print("  See the Safety section of README.md.")
     try:
         rocket, vehicle = load_vehicle(args)
     except (OrkError, ValueError, OSError) as exc:

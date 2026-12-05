@@ -9,11 +9,13 @@ import traceback
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
+from .. import safety
 from . import jobs
 from .design_tab import DesignTab
 from .reports_tab import ReportsTab
+from .safety_dialog import SafetyDialog
 from .simulate_tab import SimulateTab
-from .widgets import px
+from .widgets import MUTED, px
 
 ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets"))
 
@@ -32,6 +34,13 @@ class App(tk.Tk):
         line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
         ttk.Style(self).configure("Treeview", rowheight=line + px(self, 6))
 
+        footer = ttk.Frame(self, padding=(8, 0, 8, 4))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, text=safety.SHORT, foreground=MUTED).pack(side="left")
+        link = ttk.Label(footer, text="Safety notice", foreground="#0b5cad", cursor="hand2")
+        link.pack(side="left", padx=(8, 0))
+        link.bind("<Button-1>", lambda e: self.show_safety())
+
         self.design = self.simulate = self.reports = None
         self.tabs = ttk.Notebook(self, padding=4)
         self.tabs.pack(fill="both", expand=True)
@@ -44,6 +53,8 @@ class App(tk.Tk):
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.bind_all("<Control-o>", lambda e: (self.show_design(), self.design.browse()))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        if not safety.acknowledged():
+            self.after(200, self.show_safety, True)
 
     # --- links between the tabs --------------------------------------------
 
@@ -74,6 +85,10 @@ class App(tk.Tk):
             self.design.reload_if_changed()  # rocket overrides may have been edited
         elif self.tabs.select() == str(self.reports):
             self.reports.refresh()
+
+    def show_safety(self, first=False):
+        """The safety notice; the first time, the window cannot be used until it is accepted."""
+        return SafetyDialog(self, first=first)
 
     # --- housekeeping ------------------------------------------------------
 
