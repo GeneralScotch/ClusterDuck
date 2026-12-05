@@ -330,3 +330,9 @@ results. This is a risk-exploration tool, not a safety certification.
 ```powershell
 python -m unittest discover tests
 ```
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). The aerial images in `clusterduck/sites/` are not
+covered: they belong to their sources, credited in the JSON file beside each
+image.
