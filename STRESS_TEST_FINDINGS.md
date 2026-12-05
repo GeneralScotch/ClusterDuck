@@ -5,8 +5,7 @@ Run on 2026-12-05 against the plan in [STRESS_TEST_PLAN.md](STRESS_TEST_PLAN.md)
 **Code under test:** commit `0e5c5b6` plus the uncommitted recovery update (14 files, +815/−64 lines;
 `git diff HEAD` sha1 `9268e3fe…`, saved as `code_under_test.patch` in the evidence folder).
 
-**Evidence:** the scratch folder
-`C:\Users\jacke\AppData\Local\Temp\claude\s\972587744402\scratchpad\stress`, which a reboot or
+**Evidence:** a temporary local folder (not included in the repository), which a reboot or
 cleanup may remove. Each area's full write-up, with the commands and evidence paths, is copied to
 [tests/stress/findings/](tests/stress/findings).
 

@@ -1,6 +1,6 @@
 # Section 4 Weather: findings (agent D)
 
-Folder: C:/Users/jacke/AppData/Local/Temp/claude/s/972587744402/scratchpad/stress/D_weather
+Folder: a temporary local folder, D_weather (not included in the repository)
 Helpers: fake.py (fake Open-Meteo / Wyoming service + in-process CLI runner; modes ok, netdown, timeout, garbage, empty,
 http429, rawnet, rawtimeout, incomplete, badstatus, jsonlist, jsonnull, jsonerr, notimes, nostation, noglobal, ukvblank, allmissing),
 r.sh (one run: `r.sh NAME MODE design args...`, -n 20 --no-breakdown), localnet.py (REAL wd.fetch against a misbehaving
