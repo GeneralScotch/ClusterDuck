@@ -26,12 +26,12 @@ except ImportError as exc:
              "    python -m pip install -r requirements.txt")
 
 from .chartdata import TRANSONIC_MACH
-from .montecarlo import (IGNITION_DISTRIBUTIONS, Settings, breakdown, nominal_ignition,
-                         run_study, sweep)
+from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, Settings, breakdown,
+                         nominal_ignition, run_study, sweep)
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
-from .report import headline, rocket_rows, write_report
+from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
 from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
 from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SITES, SOURCES,
@@ -81,6 +81,19 @@ def build_parser():
                    help="skip the one-source-at-a-time comparison")
     g.add_argument("--sweep", type=float, nargs="*", metavar="MS",
                    help="repeat at several ignition scatters (default 0 10 25 50 100 200)")
+
+    g = p.add_argument_group("recovery (the parachutes and streamers saved in the design)")
+    g.add_argument("--no-descent", action="store_true",
+                   help="stop every run at apogee instead of flying the descent")
+    g.add_argument("--delay-sigma", type=float, default=0.0, metavar="S_OR_PCT",
+                   help="ejection delay scatter: seconds, or percent with --delay-units pct")
+    g.add_argument("--delay-units", choices=("s", "pct"), default="s",
+                   help="whether --delay-sigma is in seconds or percent of each rated delay")
+    g.add_argument("--delay-dist", choices=DELAY_DISTRIBUTIONS, default="normal",
+                   help="normal and lognormal: the scatter is the standard deviation; "
+                        "uniform: anywhere within +/- the scatter")
+    g.add_argument("--charge-fail", type=float, default=0.0, metavar="PCT",
+                   help="chance in percent that a motor's ejection charge does not fire")
 
     g = p.add_argument_group("launch conditions (default: from the saved OpenRocket simulation)")
     g.add_argument("--wind", type=float, help="mean wind speed, m/s")
@@ -239,7 +252,13 @@ def make_settings(args, rocket):
         rail_angle=pick(args.rail_angle, "rail_angle", 0.0),
         rail_azimuth=args.rail_azimuth, roll=args.roll,
         aoa_limit=args.aoa_limit, aoa_min_speed=args.min_speed,
+        descent=not args.no_descent and bool(rocket.recovery),
+        delay_sigma=args.delay_sigma, delay_units=args.delay_units, delay_dist=args.delay_dist,
+        charge_fail=args.charge_fail / 100,
     )
+    site = ((args.lat, args.lon) if args.lat is not None
+            else (saved.get("latitude"), saved.get("longitude")))
+    settings.site = None if None in site else site
     if weather_model(args, rocket) == "multilayer":
         settings.weather = multilayer_weather(args, rocket)
         settings.weather.air(settings.altitude)  # a site too high for it is refused now
@@ -253,8 +272,10 @@ def validate(parser, args):
         parser.error("--seed must not be negative")
     if not 0 <= args.fail_prob <= 100:
         parser.error("--fail-prob is a percentage between 0 and 100")
+    if not 0 <= args.charge_fail <= 100:
+        parser.error("--charge-fail is a percentage between 0 and 100")
     for name in ("ignition_sigma", "impulse_sigma", "burn_sigma", "noise", "misalign",
-                 "wind_sigma", "wind_dir_sigma", "turbulence"):
+                 "wind_sigma", "wind_dir_sigma", "turbulence", "delay_sigma"):
         if getattr(args, name) < 0:
             parser.error(f"--{name.replace('_', '-')} must not be negative")
     if args.noise_tau <= 0:
@@ -291,6 +312,26 @@ def validate(parser, args):
             parser.error(f"--wind-levels: {exc}")
 
 
+def recovery_warnings(rocket, study):
+    """What went wrong with the recovery in some runs."""
+    if not study.settings.descent:
+        return []
+    m, out = study.metrics, []
+    landing = m["landing"]
+    for code, text in ((3, "deployed a recovery device while a motor was still burning; "
+                           "OpenRocket stops such a flight, and so does ClusterDuck"),
+                       (2, "came down without any recovery device deployed"),
+                       (0, f"had not landed after {study.settings.time_limit:g} s")):
+        count = int(np.sum(landing == code))
+        if count:
+            out.append(f"{count} of {len(landing)} runs {text}")
+    fast = int(np.sum(np.nan_to_num(m["max_deploy_speed"]) > rocket.recovery_speed_warning))
+    if fast:
+        out.append(f"{fast} of {len(landing)} runs deployed a recovery device faster than "
+                   f"{rocket.recovery_speed_warning:g} m/s (OpenRocket's warning speed)")
+    return out
+
+
 def show_rocket(vehicle):
     info, motors = rocket_rows(vehicle)
     print()
@@ -300,6 +341,10 @@ def show_rocket(vehicle):
     for number, name, mount, position, impulse, burn, when, source in motors:
         print(f"   {number:>2}  {name:<10} at {position:<14} {impulse:>10}  {burn:>7}  "
               f"ignite {when:<7} [{source}]  in '{mount}'")
+    if vehicle.rocket.recovery:
+        print("\n  Recovery:")
+        for name, kind, area, cd, when in recovery_rows(vehicle):
+            print(f"   {name:<34} {kind:<9} {area:>9}  Cd {cd:<12} {when}")
     if vehicle.warnings:
         print("\n  Warnings:")
         for warning in vehicle.warnings:
@@ -425,6 +470,7 @@ def main(argv=None):
                                 "checked against flight data")
     if (study.metrics["status"] == 0).any():
         vehicle.warnings.append("some runs reached the simulation time limit before apogee")
+    vehicle.warnings.extend(recovery_warnings(rocket, study))
     if settings.weather is not None:
         highest, top = float(np.nanmax(study.info["apogee"])), settings.weather.top(settings.altitude)
         if highest > top:

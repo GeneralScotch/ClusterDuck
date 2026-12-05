@@ -22,10 +22,10 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from . import chartdata
+from . import chartdata, siteimage
 from .chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, worst_run
 from .files import VIEWS, Layers, apply_view
-from .flight import STATUS
+from .flight import LANDING, STATUS
 from .montecarlo import correlation, nominal_ignition
 from .weather import describe, model_name, run_profiles
 
@@ -440,6 +440,202 @@ def figure_sensitivity(study):
     return fig
 
 
+def _device_label(vehicle, j):
+    return vehicle.rocket.recovery[j].name
+
+
+def _map_view(ax, east, north, floor=250.0):
+    """Square limits around the points, at least floor m from the middle to an edge, so an
+    aerial image shows the ground around a tight spread."""
+    east, north = np.asarray(east, float), np.asarray(north, float)
+    good = np.isfinite(east) & np.isfinite(north)
+    east, north = np.append(east[good], 0.0), np.append(north[good], 0.0)
+    mid = (east.min() + east.max()) / 2, (north.min() + north.max()) / 2
+    half = max(floor, 0.55 * max(np.ptp(east), np.ptp(north)))
+    ax.set_xlim(mid[0] - half, mid[0] + half)
+    ax.set_ylim(mid[1] - half, mid[1] + half)
+
+
+def figure_landing_map(study, image=None):
+    """Where each run came down, with the apogee positions faint behind. Over a club pad's
+    aerial image when the site has one (image: a siteimage.PadImage, or None to look it up)."""
+    info = study.info
+    if image is None:
+        image = siteimage.load(getattr(study.settings, "site", None))
+    fig, ax = plt.subplots(figsize=(6.4, 5.6))
+    edge = dict(edgecolor="white", linewidths=0.4) if image else dict(lw=0)
+    landing = info["landing"]
+    east, north = info["land_east"], info["land_north"]
+    runs = np.arange(len(landing)) > 0
+    tops = runs & np.isin(info["status"], (1, 2))
+    ax.scatter(info["end_east"][tops], info["end_north"][tops], s=10,
+               color="#e9e9e9" if image else AXIS, label="apogee positions",
+               **(dict(edgecolor=INK, linewidths=0.3) if image else dict(lw=0)))
+    under = runs & (landing == 1)
+    ax.scatter(east[under], north[under], s=18, color=BLUE, alpha=0.8 if image else 0.6,
+               label="landed under recovery", **edge)
+    bare = runs & (landing == 2)
+    if bare.any():
+        ax.scatter(east[bare], north[bare], s=26, color=CRITICAL, marker="^", alpha=0.8,
+                   label="landed without recovery", **edge)
+    if landing[0] in (1, 2):
+        ax.scatter(east[0], north[0], s=80, color=ORANGE, edgecolor="white", label="nominal",
+                   zorder=3)
+    if image:
+        ax.scatter(0, 0, s=110, marker="+", color="white", linewidths=4, zorder=3)
+    ax.scatter(0, 0, s=90, marker="+", color=INK, linewidths=2, label="launch pad", zorder=3)
+    ax.set_aspect("equal", adjustable="box" if image else "datalim")  # an image sets the limits
+    ax.set_xlabel("east of pad (m)")
+    ax.set_ylabel("north of pad (m)")
+    ax.set_title(f"Landing positions at {image.name}" if image else "Landing positions")
+    if image:
+        shown = landing != 0
+        _map_view(ax, np.concatenate([east[shown], info["end_east"][tops]]),
+                  np.concatenate([north[shown], info["end_north"][tops]]))
+        ax.imshow(image.pixels, extent=image.extent, origin="upper", zorder=0,
+                  interpolation="antialiased")
+        ax.grid(color="white", alpha=0.25)
+        ax.set_axisbelow(False)
+        for line in ax.get_xgridlines() + ax.get_ygridlines():
+            line.set_zorder(0.5)
+        ax.text(0.995, 0.005, image.credit, transform=ax.transAxes, ha="right", va="bottom",
+                fontsize=6, color="white", alpha=0.9, zorder=4)
+        ax.legend(frameon=True, facecolor="white", framealpha=0.85, edgecolor="none")
+    else:
+        ax.legend()
+    fig.tight_layout()
+    return fig
+
+
+def figure_descent(vehicle, study):
+    """Altitude and descent rate over the whole flight: median, 5th-95th percentile band and
+    the nominal run, with the nominal run's deployments marked."""
+    t, track = study.track_times, study.track
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6))
+    for ax, key, sign, title, unit in ((axes[0], "altitude", 1, "Altitude above the pad", "m"),
+                                       (axes[1], "vz", -1, "Descent rate", "m/s, downwards")):
+        values = sign * track[key][1:]
+        flying = np.isfinite(values).sum(axis=0) >= max(3, values.shape[0] // 20)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            low, mid, high = np.nanpercentile(np.where(flying, values, np.nan), (5, 50, 95), axis=0)
+        ax.fill_between(t, low, high, where=flying, color=BLUE, alpha=0.18, lw=0,
+                        label="5th-95th percentile")
+        ax.plot(t, np.where(flying, mid, np.nan), color=BLUE, lw=1.6, label="median")
+        ax.plot(t, sign * track[key][0], color=ORANGE, lw=1.2, label="nominal")
+        if key == "vz":  # the climb is left off: only the way down
+            top = np.nanmax(np.where(flying, high, np.nan))
+            ax.set_ylim(0, max(float(top), 1.0) * 1.1 if np.isfinite(top) else 10.0)
+        ax.set_title(title)
+        ax.set_ylabel(unit)
+        ax.set_xlabel("time since first ignition (s)")
+    for j, when in enumerate(study.info["deploy_time"][0]):
+        if np.isfinite(when):
+            for ax in axes:
+                ax.axvline(when, color=MUTED, lw=0.8, ls=":")
+            axes[0].annotate(_device_label(vehicle, j), (when, axes[0].get_ylim()[1]),
+                             xytext=(3, -12 - 11 * j), textcoords="offset points", fontsize=8,
+                             color=MUTED)
+    axes[0].legend(loc="upper right")
+    fig.tight_layout()
+    return fig
+
+
+def figure_ejection(vehicle, study):
+    """How the moment the ejection charge fires sets the speed at deployment."""
+    m, info = study.metrics, study.info
+    ejection = [j for j, d in enumerate(vehicle.rocket.recovery) if d.deploy_event == "ejection"]
+    speed = np.fmax.reduce(info["deploy_speed"][:, ejection], axis=1)
+    early = m["eject_vz"]
+    fig, ax = plt.subplots(figsize=(7.2, 4.8))
+    runs = np.arange(len(speed)) > 0
+    ax.scatter(early[runs], speed[runs], s=16, color=BLUE, alpha=0.6, lw=0, label="runs")
+    if np.isfinite(speed[0]):
+        ax.scatter(early[0], speed[0], s=70, color=ORANGE, edgecolor="white", label="nominal",
+                   zorder=3)
+    limit = vehicle.rocket.recovery_speed_warning
+    ax.axhline(limit, color=CRITICAL, lw=1, ls="--", label=f"OpenRocket's warning, {limit:g} m/s")
+    ax.axvline(0, color=AXIS, lw=1)
+    ax.set_xlabel("vertical speed when the ejection charge fires (m/s; positive: still climbing)")
+    ax.set_ylabel("speed at deployment (m/s)")
+    ax.set_title("Ejection timing vs deployment speed")
+    ax.invert_xaxis()  # early charges on the left, late ones on the right
+    ax.legend()
+    fig.tight_layout()
+    return fig
+
+
+def recovery_rows(vehicle):
+    """Each recovery device: name, kind, area, drag coefficient, when it deploys."""
+    rows = []
+    for device in vehicle.rocket.recovery:
+        when = {"ejection": "at the ejection charge", "apogee": "at apogee",
+                "altitude": f"descending through {device.deploy_altitude:g} m",
+                "launch": "at launch", "never": "never"}[device.deploy_event]
+        if device.deploy_delay > 0 and device.deploy_event != "never":
+            when += f", then {device.deploy_delay:g} s"
+        rows.append((device.name, device.kind, f"{device.area:.3f} m2",
+                     f"{device.cd:.2f}" + (" (auto)" if device.cd_auto else ""), when))
+    return rows
+
+
+def _ejection_rows(vehicle):
+    """The rated ejection delay of each motor."""
+    return [(str(i + 1), curve.designation,
+             "plugged" if slot.ejection_delay is None else f"{slot.ejection_delay:g} s")
+            for i, (slot, curve) in enumerate(zip(vehicle.rocket.slots, vehicle.curves))]
+
+
+def deployment_rows(vehicle, study):
+    """What each device did over the runs."""
+    m = study.metrics
+    rows = []
+
+    def pct(key, q):
+        v = m[key][1:]
+        v = v[np.isfinite(v)]
+        return float(np.percentile(v, q)) if len(v) else math.nan
+
+    for j, device in enumerate(vehicle.rocket.recovery):
+        k = j + 1
+        opened = np.isfinite(m[f"deploy_time_{k}"][1:])
+        rows.append((device.name, f"{100 * opened.mean():.0f} %",
+                     f"{pct(f'deploy_time_{k}', 50):.1f}", f"{pct(f'deploy_altitude_{k}', 50):.0f}",
+                     f"{pct(f'deploy_speed_{k}', 50):.1f} / {pct(f'deploy_speed_{k}', 95):.1f}",
+                     f"{pct(f'descent_rate_{k}', 50):.1f}", f"{m[f'descent_rate_{k}'][0]:.1f}"))
+    return rows
+
+
+def openrocket_rows(vehicle, study):
+    """OpenRocket's saved simulation beside ClusterDuck's nominal run."""
+    saved, m, info = vehicle.rocket.saved_flight, study.metrics, study.info
+    if not saved:
+        return []
+    rows = []
+
+    def add(label, theirs, ours, unit, digits):
+        if theirs is None or ours is None or not np.isfinite(ours):
+            return
+        rows.append((label, f"{theirs:.{digits}f} {unit}", f"{ours:.{digits}f} {unit}",
+                     f"{ours - theirs:+.{digits}f} {unit}"))
+
+    add("Apogee", saved.get("maxaltitude"), m["apogee"][0], "m", 0)
+    add("Time to apogee", saved.get("timetoapogee"), info["apogee_time"][0], "s", 1)
+    charges = [time for kind, time, _ in saved["events"] if kind == "ejectioncharge"]
+    if charges:
+        add("Ejection charge", charges[0], m["eject_time"][0], "s", 1)
+    names = [d.name for d in vehicle.rocket.recovery]
+    for kind, time, source in saved["events"]:
+        if kind == "recoverydevicedeployment" and source in names:
+            j = names.index(source)
+            add(f"{source} opens", time, info["deploy_time"][0, j], "s", 1)
+    add("Ground hit", saved.get("flighttime"), m["landing_time"][0], "s", 1)
+    if saved.get("landing_east") is not None and saved.get("landing_north") is not None:
+        add("Landing distance from pad", math.hypot(saved["landing_east"], saved["landing_north"]),
+            m["landing_distance"][0], "m", 0)
+    return rows
+
+
 def figure_apogee_map(study):
     fig, ax = plt.subplots(figsize=(6.4, 5.6))
     east, north = study.info["end_east"], study.info["end_north"]
@@ -769,10 +965,41 @@ def headline(vehicle, study):
          f"{np.sum(status == 4)} stayed on rail, {np.sum(status == 2)} arced over under thrust, "
          f"{np.sum(status == 3)} hit ground, {np.sum(status == 0)} timed out"),
     ]
+    if s.descent:
+        rows += recovery_headline(vehicle, study, pct)
     if vehicle.n_motors > 1:
         ratio = single_motor_check(vehicle)
         rows.append(("Thrust-to-weight on a single motor", f"{ratio:.1f}",
                      "can leave the pad alone" if ratio > 1 else "cannot lift off alone"))
+    return rows
+
+
+def recovery_headline(vehicle, study, pct):
+    m = study.metrics
+    landing = m["landing"][1:]
+    rows = [("Landing distance from the pad, median", f"{pct('landing_distance', 50):.0f} m",
+             f"95th percentile {pct('landing_distance', 95):.0f} m, "
+             f"nominal {m['landing_distance'][0]:.0f} m"),
+            ("Landed under recovery", f"{100 * np.mean(landing == 1):.1f} %",
+             f"{np.sum(landing == 2)} without, {np.sum(landing == 3)} deployed under thrust, "
+             f"{np.sum(landing == 0)} timed out")]
+    limit = vehicle.rocket.recovery_speed_warning
+    fast = 100 * np.mean(np.nan_to_num(m["max_deploy_speed"][1:]) > limit)
+    rows.append(("Fastest deployment, 95th percentile", f"{pct('max_deploy_speed', 95):.1f} m/s",
+                 f"{fast:.0f} % of runs over {limit:g} m/s, nominal {m['max_deploy_speed'][0]:.1f} m/s"))
+    if any(d.deploy_event == "ejection" for d in vehicle.rocket.recovery):
+        vz = m["eject_vz"][1:]
+        fired = np.isfinite(vz)
+        climbing = 100 * np.mean(vz[fired] > 0) if fired.any() else math.nan
+        rows.append(("Ejection charge fires while still climbing", f"{climbing:.0f} %",
+                     f"vertical speed then {pct('eject_vz', 5):+.1f} to {pct('eject_vz', 95):+.1f} m/s "
+                     f"(5th-95th), nominal {m['eject_vz'][0]:+.1f} m/s; "
+                     f"no charge fired in {np.sum(~fired)} runs"))
+    for j, device in enumerate(vehicle.rocket.recovery):
+        key = f"descent_rate_{j + 1}"
+        if np.isfinite(m[key][1:]).any():
+            rows.append((f"Descent rate under {device.name}, median", f"{pct(key, 50):.1f} m/s",
+                         f"nominal {m[key][0]:.1f} m/s"))
     return rows
 
 
@@ -791,7 +1018,8 @@ def write_csv(path, vehicle, study):
         writer.writerow(header)
         for i in range(len(m["status"])):
             row = [i, STATUS[int(m["status"][i])]]
-            row += [f"{m[k][i]:.6g}" if np.isfinite(m[k][i]) else "" for k in metric_names]
+            row += [LANDING[int(m[k][i])] if k == "landing"
+                    else f"{m[k][i]:.6g}" if np.isfinite(m[k][i]) else "" for k in metric_names]
             for j in range(vehicle.n_motors):
                 row += [f"{inp.ignition[i, j]:.4f}" if inp.lit[i, j] else "failed",
                         f"{inp.impulse_scale[i, j]:.4f}", f"{inp.burn_scale[i, j]:.4f}",
@@ -893,12 +1121,64 @@ WEATHER_LIMITS = {
 def _setting_rows(s):
     """The settings table: the weather in words, without the settings it does not use."""
     skip = {"weather", "steady_weather"}
+    if s.descent:
+        skip.add("max_time")
+    else:
+        skip |= {"descent_max_time", "dt_descent", "track_dt", "delay_sigma", "delay_units",
+                 "delay_dist", "charge_fail"}
     if s.weather is not None:
         skip |= {"wind", "wind_from"}
         if s.weather.name == "multilayer":
             skip.add("turbulence")
     rows = [(k.replace("_", " "), getattr(s, k)) for k in s.__dataclass_fields__ if k not in skip]
     return rows + ([("weather", "basic")] if s.weather is None else s.weather.rows())
+
+
+RECOVERY_LIMITS = ("Recovery follows OpenRocket's landing model: once a device deploys, the "
+                   "rocket is a point mass slowed by the sum of each deployed device's drag "
+                   "coefficient times its area, canopies open instantly, and the body's own drag "
+                   "and any separation into parts are ignored. ")
+
+
+def _number(value, spec):
+    return format(value, spec) if np.isfinite(value) else "-"
+
+
+def recovery_section(parts, section, vehicle, study):
+    """The recovery devices, what they did, and OpenRocket's own flight beside the nominal run."""
+    s = study.settings
+    parts.append("<h2>Recovery</h2><p>The parachutes and streamers saved in the design. "
+                 "Drag coefficients marked auto are OpenRocket's: 0.8 for a parachute, and a "
+                 "streamer's from its length and material.</p><div class=scroll>"
+                 + _table(recovery_rows(vehicle), ["device", "kind", "area", "Cd", "deploys"])
+                 + "</div><br><div class=scroll>"
+                 + _table(_ejection_rows(vehicle), ["#", "motor", "ejection delay"]) + "</div>")
+    if not s.descent:
+        parts.append("<p>This study stopped every run at apogee, so the descent was not flown.</p>")
+        return
+    scatter = ("none" if s.delay_sigma <= 0 else
+               f"{s.delay_sigma:g} {'%' if s.delay_units == 'pct' else 's'} ({s.delay_dist})")
+    parts.append("<p>Each motor's charge fires its delay after that motor burns out; the first "
+                 "charge to fire deploys the devices set to the ejection charge. Ejection delay "
+                 f"scatter: {html.escape(scatter)}; chance a charge fails: "
+                 f"{100 * s.charge_fail:g} %. Speeds at deployment are speeds over the ground."
+                 "</p><div class=scroll>" + _table(deployment_rows(vehicle, study), [
+                     "device", "opened in", "opens at, median (s)", "altitude, median (m)",
+                     "speed, median / p95 (m/s)", "descent rate under it, median (m/s)",
+                     "nominal descent rate (m/s)"]) + "</div>")
+    figures = [("descent", figure_descent(vehicle, study))]
+    if any(d.deploy_event == "ejection" for d in vehicle.rocket.recovery):
+        figures.append(("ejection_timing", figure_ejection(vehicle, study)))
+    section("Descent", "Altitude and descent rate from launch to landing. Dotted lines mark "
+            "when the nominal run's devices open.", *figures)
+    section("Landing positions", "", ("landing_map", figure_landing_map(study)), small=True)
+    compared = openrocket_rows(vehicle, study)
+    if compared:
+        parts.append("<h2>OpenRocket's saved simulation</h2><p>The flight OpenRocket saved in the "
+                     "design beside ClusterDuck's nominal run. The launch conditions may differ: "
+                     "check the wind and launch site in the settings.</p><div class=scroll>"
+                     + _table(compared, ["", "OpenRocket", "ClusterDuck nominal", "difference"])
+                     + "</div>")
 
 
 def write_report(folder, vehicle, study, variants=None, sweep_results=None):
@@ -995,6 +1275,8 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
     section("Sensitivity", "Rank correlation shows which random input moves which result.",
             ("sensitivity", figure_sensitivity(study)))
     section("Apogee positions", "", ("apogee_map", figure_apogee_map(study)), small=True)
+    if vehicle.rocket.recovery:
+        recovery_section(parts, section, vehicle, study)
     if variants:
         section("Sources of scatter", "The study repeated with one kind of randomness at a time.",
                 ("breakdown", lambda view: figure_breakdown(study, variants, view), PERCENTILES))
@@ -1008,13 +1290,23 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
     rows = []
     for i in order:
         failed = [str(j + 1) for j in range(vehicle.n_motors) if not study.inputs.lit[i, j]]
-        rows.append((i, f"{np.nan_to_num(m['ignition_spread'][i]) * 1000:.0f}", ", ".join(failed) or "-",
-                     f"{m['max_aoa_boost'][i]:.1f}", f"{m['exit_speed'][i]:.1f}",
-                     f"{m['min_margin'][i]:.2f}", f"{m['burnout_tilt'][i]:.1f}",
-                     f"{m['apogee'][i]:.0f}", STATUS[int(m["status"][i])]))
-    parts.append("<h2>Ten worst runs</h2><div class=scroll>" + _table(
-        rows, ["run", "ignition spread (ms)", "motors failed", "max AoA (deg)", "rail exit (m/s)",
-               "lowest margin (cal)", "burnout tilt (deg)", "apogee (m)", "outcome"]) + "</div>")
+        row = [i, f"{np.nan_to_num(m['ignition_spread'][i]) * 1000:.0f}", ", ".join(failed) or "-",
+               f"{m['max_aoa_boost'][i]:.1f}", f"{m['exit_speed'][i]:.1f}",
+               f"{m['min_margin'][i]:.2f}", f"{m['burnout_tilt'][i]:.1f}",
+               f"{m['apogee'][i]:.0f}", STATUS[int(m["status"][i])]]
+        if s.descent:
+            row[-1:-1] = [_number(m["eject_vz"][i], "+.1f"),
+                          _number(m["max_deploy_speed"][i], ".1f"),
+                          _number(m["landing_distance"][i], ".0f")]
+            row.append(LANDING[int(m["landing"][i])])
+        rows.append(row)
+    header = ["run", "ignition spread (ms)", "motors failed", "max AoA (deg)", "rail exit (m/s)",
+              "lowest margin (cal)", "burnout tilt (deg)", "apogee (m)", "outcome"]
+    if s.descent:
+        header[-1:-1] = ["vertical speed at ejection (m/s)", "fastest deployment (m/s)",
+                         "landed from pad (m)"]
+        header.append("landing")
+    parts.append("<h2>Ten worst runs</h2><div class=scroll>" + _table(rows, header) + "</div>")
     setting_rows = _setting_rows(s)
     parts.append("<h2>Settings</h2><div class=scroll>" + _table(setting_rows) + "</div>")
     parts.append("<h2>Limits of this model</h2><p>Barrowman aerodynamics with an estimated drag "
@@ -1024,7 +1316,9 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
                  "about half the lift of thin-fin theory, so stability may be understated. Body lift "
                  "does not change with speed, the atmosphere stops changing above 85 km, and heating "
                  f"and fin flutter are not modelled. {WEATHER_LIMITS[model_name(s)]} "
-                 "Rigid rocket; no staging, recovery, pods or side boosters; the "
+                 + (RECOVERY_LIMITS if s.descent else "")
+                 + "Rigid rocket; no staging, "
+                 + ("" if s.descent else "recovery, ") + "pods or side boosters; the "
                  "launch rail is perfectly stiff and frictionless and holds the rocket completely "
                  "until the aft-most lug or button leaves it (the small pivoting possible with two "
                  "rail buttons after the front one leaves is ignored). Use the results to compare "

@@ -11,6 +11,7 @@ from .flight import Batch
 from .weather import correlated_noise, make_field, reference_wind
 
 IGNITION_DISTRIBUTIONS = ("normal", "uniform", "exponential", "lognormal")
+DELAY_DISTRIBUTIONS = ("normal", "uniform", "lognormal")
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Settings:
     weather: object = None  # weather.Multilayer or weather.Advanced; None = basic
     steady_weather: bool = False  # no gusts, and every run flies the first ensemble member
     altitude: float = 0.0
+    site: tuple | None = None  # (latitude, longitude) of the pad, for the landing map
     rail_length: float = 1.0
     rail_travel: float | None = None  # guided distance; None = rail length less the lug position
     rail_angle: float = 0.0
@@ -46,10 +48,23 @@ class Settings:
     dt_burn: float = 0.002
     dt_coast: float = 0.01
     record_dt: float = 0.01
-    max_time: float = 120.0
+    max_time: float = 120.0  # s, limit of a study that stops at apogee
+    # recovery and descent
+    descent: bool = False  # fly on past apogee, deploy the recovery devices and land
+    descent_max_time: float = 1200.0  # s, limit of a study that lands (OpenRocket's default)
+    dt_descent: float = 0.1  # s, longest step once every run is under a canopy
+    track_dt: float = 0.5  # s, how often the whole flight is recorded
+    delay_sigma: float = 0.0  # ejection delay scatter, s or % of the rated delay
+    delay_units: str = "s"  # "s" or "pct"
+    delay_dist: str = "normal"
+    charge_fail: float = 0.0  # chance that a motor's ejection charge does not fire
     batch: int = 250
     aoa_limit: float = 10.0
     aoa_min_speed: float = 10.0
+
+    @property
+    def time_limit(self):
+        return self.descent_max_time if self.descent else self.max_time
 
 
 @dataclass
@@ -66,6 +81,7 @@ class Inputs:
     wind_shift: np.ndarray = None  # m/s added to every height of the run's weather
     wind_turn: np.ndarray = None  # radians the run's wind is turned by
     member: np.ndarray = None  # which ensemble member the run flies
+    eject_delay: np.ndarray = None  # (runs, motors) s after burnout; NaN = no charge fires
 
 
 @dataclass
@@ -143,13 +159,45 @@ def draw_inputs(vehicle, s):
         shift[run] = s.wind_sigma * z_wind
         turn[run] = math.radians(s.wind_dir_sigma * z_dir)
     ignition = np.where(lit, ignition, np.nan)
+    eject_delay = draw_ejection_delays(vehicle, s, n)
     ends = np.where(lit, np.nan_to_num(ignition) + vehicle.burn_time * burn, 0.0)
     samples = int(math.ceil(ends.max() / s.dt_burn)) + 2
     inputs = Inputs(ignition, lit, impulse, burn, mis_y, mis_z, wind, wind_from, samples,
-                    shift, turn, member)
+                    shift, turn, member, eject_delay)
     if s.weather is not None:  # report each run's wind just above the site
         inputs.wind_speed, inputs.wind_from = reference_wind(s, inputs)
     return inputs
+
+
+def rated_ejection_delays(vehicle):
+    """Each motor's rated ejection delay, NaN where it is plugged."""
+    return np.array([np.nan if slot.ejection_delay is None else slot.ejection_delay
+                     for slot in vehicle.rocket.slots], dtype=float)
+
+
+def draw_ejection_delays(vehicle, s, n):
+    """(runs, motors) ejection delays: the rated ones scattered, NaN where no charge fires.
+    Its own random stream, so studies without it fly exactly as before."""
+    rated = rated_ejection_delays(vehicle)
+    m = len(rated)
+    out = np.tile(rated, (n, 1))
+    has = np.isfinite(rated)
+    nominal = np.where(has, rated, 0.0)
+    scale = (s.delay_sigma / 100 * nominal if s.delay_units == "pct"
+             else np.full(m, s.delay_sigma))
+    for run in range(1, n):
+        rng = np.random.default_rng([s.seed, 6, run])
+        z, u, u_fail = rng.standard_normal(m), rng.random(m), rng.random(m)
+        if s.delay_dist == "uniform":
+            delay = nominal + scale * (2 * u - 1)
+        elif s.delay_dist == "lognormal":
+            # the median stays at the rated delay; the spread is about the scatter
+            ratio = np.where(nominal > 0, scale / np.where(nominal > 0, nominal, 1.0), 0.0)
+            delay = nominal * np.exp(ratio * z)
+        else:
+            delay = nominal + scale * z
+        out[run] = np.where(has & (u_fail >= s.charge_fail), np.maximum(delay, 0.0), np.nan)
+    return out
 
 
 def build_thrust_table(vehicle, inputs, s, run_ids):
@@ -183,6 +231,8 @@ class Study:
     records: dict  # name -> (runs, times)
     info: dict  # name -> (runs,)
     metrics: dict = field(default_factory=dict)
+    track_times: np.ndarray = None  # the whole flight, every track_dt, when it lands
+    track: dict = None  # name -> (runs, track_times)
 
 
 def run_study(vehicle, s, progress=None):
@@ -196,14 +246,21 @@ def run_study(vehicle, s, progress=None):
         parts.append(batch.run())
         if progress:
             progress(int(ids[-1]) + 1, total)
-    longest = max(parts, key=lambda p: len(p[0]))[0]
-    records = {}
-    for key in parts[0][1]:
-        records[key] = np.concatenate(
-            [np.pad(p[1][key], ((0, 0), (0, len(longest) - len(p[0]))), constant_values=np.nan)
-             for p in parts], axis=0)
+
+    def joined(index, data_index):
+        longest = max(parts, key=lambda p: len(p[index]))[index]
+        out = {}
+        for key in parts[0][data_index]:
+            out[key] = np.concatenate(
+                [np.pad(p[data_index][key], ((0, 0), (0, len(longest) - len(p[index]))),
+                        constant_values=np.nan) for p in parts], axis=0)
+        return longest, out
+
+    longest, records = joined(0, 1)
     info = {key: np.concatenate([p[2][key] for p in parts]) for key in parts[0][2]}
     study = Study(s, inputs, longest, records, info)
+    if s.descent:
+        study.track_times, study.track = joined(3, 4)
     study.metrics = compute_metrics(study)
     return study
 
@@ -275,18 +332,52 @@ def compute_metrics(study):
         "burnout_tilt": burnout_tilt,
         "max_rate": _max(rec["rate"], free),
         "apogee": info["apogee"],
-        "apogee_time": info["end_time"],
+        "apogee_time": info.get("apogee_time", info["end_time"]),
         "drift": np.hypot(info["end_east"], info["end_north"]),
         "max_speed": info["max_speed"],
         "status": info["status"],
+        **(recovery_metrics(study) if s.descent else {}),
     }
+
+
+def recovery_metrics(study):
+    """Ejection, deployment and landing of each run. Devices are numbered as in
+    vehicle.rocket.recovery, from 1."""
+    info = study.info
+    out = {
+        "eject_time": info["eject_time"],
+        "eject_motor": info["eject_motor"],
+        "eject_from_apogee": info["eject_time"] - info["apogee_time"],  # the apogee flown
+        "eject_vz": info["eject_vz"],
+    }
+    deploy_time, rate_before = info["deploy_time"], info["rate_before"]
+    n, D = deploy_time.shape
+    rate_under = np.full((n, D), np.nan)
+    for i in range(n):
+        opened = [j for j in np.argsort(deploy_time[i]) if np.isfinite(deploy_time[i, j])]
+        for k, j in enumerate(opened):
+            later = [o for o in opened[k + 1:] if deploy_time[i, o] > deploy_time[i, j]]
+            rate_under[i, j] = rate_before[i, later[0]] if later else info["land_rate"][i]
+    for j in range(D):
+        out[f"deploy_time_{j + 1}"] = deploy_time[:, j]
+        out[f"deploy_altitude_{j + 1}"] = info["deploy_altitude"][:, j]
+        out[f"deploy_speed_{j + 1}"] = info["deploy_speed"][:, j]
+        out[f"descent_rate_{j + 1}"] = rate_under[:, j]
+    speeds = info["deploy_speed"]
+    out["max_deploy_speed"] = (np.fmax.reduce(speeds, axis=1) if D else np.full(n, np.nan))
+    out["landing_time"] = info["land_time"]
+    out["landing_distance"] = np.hypot(info["land_east"], info["land_north"])
+    out["landing_rate"] = info["land_rate"]
+    out["landing"] = info["landing"].astype(float)
+    return out
 
 
 def breakdown(vehicle, s, runs, progress=None):
     """Repeat the study with only one source of randomness at a time."""
     quiet = dict(runs=runs, impulse_sigma=0.0, burn_sigma=0.0, noise_sigma=0.0,
                  misalign_deg=0.0, fail_prob=0.0, force_fail=(), wind_sigma=0.0,
-                 wind_dir_sigma=0.0, turbulence=0.0, ignition_sigma=0.0, steady_weather=True)
+                 wind_dir_sigma=0.0, turbulence=0.0, ignition_sigma=0.0, steady_weather=True,
+                 descent=False)
     variants = [
         ("Ignition timing only", dict(ignition_sigma=s.ignition_sigma)),
         ("Thrust noise only", dict(impulse_sigma=s.impulse_sigma, burn_sigma=s.burn_sigma,
@@ -310,7 +401,7 @@ def sweep(vehicle, s, sigmas, runs, progress=None):
     for sigma in sigmas:
         if progress:
             progress(f"ignition scatter {sigma * 1000:.0f} ms")
-        out.append((sigma, run_study(vehicle, replace(s, ignition_sigma=sigma, runs=runs))))
+        out.append((sigma, run_study(vehicle, replace(s, ignition_sigma=sigma, runs=runs, descent=False))))
     return out
 
 

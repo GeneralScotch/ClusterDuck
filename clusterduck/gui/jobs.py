@@ -51,6 +51,10 @@ FIELDS = (
     Field("Rocket overrides", "dry_mass", "Mass without motors (g)"),
     Field("Rocket overrides", "dry_cg", "CG without motors (mm)"),
     Field("Rocket overrides", "cd", "Constant drag coefficient"),
+    Field("Recovery", "delay_sigma", "Ejection delay scatter"),
+    Field("Recovery", "delay_units", "Scatter in", "choice"),
+    Field("Recovery", "delay_dist", "Distribution", "choice"),
+    Field("Recovery", "charge_fail", "Chance a charge fails (%)"),
     Field("Wind", "weather", "Weather model", "choice"),
     Field("Wind", "wind", "Mean speed (m/s)"),
     Field("Wind", "wind_from", "Blowing from (deg)"),
@@ -67,7 +71,8 @@ FIELDS = (
 LABELS = {f.key: f.label for f in FIELDS}
 OVERRIDES = ("dry_mass", "dry_cg", "cd")
 DISTRIBUTIONS = cli.IGNITION_DISTRIBUTIONS
-CHOICES = {"ignition_dist": DISTRIBUTIONS, "weather": ("auto",) + WEATHER_MODELS}
+CHOICES = {"ignition_dist": DISTRIBUTIONS, "weather": ("auto",) + WEATHER_MODELS,
+           "delay_dist": cli.DELAY_DISTRIBUTIONS, "delay_units": ("s", "pct")}
 SWEEP_LEVELS = "0 10 25 50 100 200"
 
 # the settings of the weather dialog, by the model that uses them
@@ -115,7 +120,7 @@ def default_form():
 
     form = {f.key: show(getattr(args, f.key)) for f in FIELDS}
     form.update({key: show(getattr(args, key)) for key in WEATHER_KEYS})
-    form.update(config="", motor="", no_saved_calibration=False, breakdown=True,
+    form.update(config="", motor="", no_saved_calibration=False, breakdown=True, descent=True,
                 sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False)
     return form
 
@@ -188,6 +193,8 @@ def run_arguments(design, motor_paths, form, out):
         arguments += ["--fail-motor", *[str(n) for n in form["fail_motor"]]]
     if not form.get("breakdown", True):
         arguments.append("--no-breakdown")
+    if not form.get("descent", True):
+        arguments.append("--no-descent")
     if form.get("sweep"):
         levels = form.get("sweep_levels", "").replace(",", " ").split()
         for level in levels:

@@ -11,7 +11,7 @@ from .. import cli
 from ..montecarlo import nominal_ignition
 from ..motordb import import_database, openrocket_database
 from ..ork import OrkError
-from ..report import figure_layout, plt, rocket_rows
+from ..report import figure_layout, plt, recovery_rows, rocket_rows
 from . import jobs
 from .finder import FinderDialog
 from .widgets import MUTED, WARNING_BACKGROUND, ImageView, Note, Table, px
@@ -248,6 +248,13 @@ class DesignTab(ttk.Frame):
 
     def _show(self, vehicle):
         info, motors = rocket_rows(vehicle)
+        for name, kind, area, cd, when in recovery_rows(vehicle):
+            info.append((f"Recovery: {name}", f"{kind}, {area}, Cd {cd}, deploys {when}"))
+        if vehicle.rocket.recovery:
+            delays = ["plugged" if slot.ejection_delay is None else f"{slot.ejection_delay:g} s"
+                      for slot in vehicle.rocket.slots]
+            info.append(("Ejection delays", ", ".join(f"motor {i + 1}: {d}"
+                                                      for i, d in enumerate(delays))))
         warnings = list(vehicle.warnings)
         margin = vehicle.static_summary()["liftoff"]["margin"]
         if margin < 1:

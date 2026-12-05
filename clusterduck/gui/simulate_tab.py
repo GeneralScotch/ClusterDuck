@@ -11,7 +11,8 @@ from . import jobs
 from .weather_dialog import WeatherDialog
 from .widgets import MUTED, Note, px
 
-COLUMNS = (("Monte Carlo", "Ignition"), ("Thrust curve", "Rocket overrides"), ("Wind", "Launch"))
+COLUMNS = (("Monte Carlo", "Ignition"), ("Thrust curve", "Rocket overrides", "Recovery"),
+           ("Wind", "Launch"))
 
 
 class SimulateTab(ttk.Frame):
@@ -137,6 +138,10 @@ class SimulateTab(ttk.Frame):
 
         frame = groups["Rocket overrides"]
         self._check(frame, "no_saved_calibration", "Ignore mass and CG saved by OpenRocket",
+                    row=frame.grid_size()[1], column=0, columnspan=3)
+
+        frame = groups["Recovery"]
+        self._check(frame, "descent", "Fly the descent under the design's parachutes",
                     row=frame.grid_size()[1], column=0, columnspan=3)
 
     def _show_failures(self, names):

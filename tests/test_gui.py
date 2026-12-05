@@ -114,10 +114,11 @@ class Reports(unittest.TestCase):
     def test_report_reads_back(self):
         report = files.parse_report(self.path)
         self.assertTrue(report.design)
-        self.assertEqual(len(report.headline), 12)
+        self.assertEqual(len(report.headline), 17)  # 12, and 5 for the parachute's descent
         self.assertTrue(all(result and value for result, value, _ in report.headline))
         charts = report.charts()
         self.assertIn("flight_boost", [c[2] for c in charts])
+        self.assertTrue({"descent", "ejection_timing", "landing_map"} <= {c[2] for c in charts})
         for _, _, name, source in charts:
             self.assertTrue(report.chart_bytes(name, source).startswith(b"\x89PNG"), name)
         header, motors = report.table("The rocket", 1)
@@ -232,7 +233,7 @@ class Reports(unittest.TestCase):
         app.withdraw()
         try:
             self.assertTrue(app.reports.open_report(self.path))
-            self.assertEqual(len(app.reports.headline.rows), 12)
+            self.assertEqual(len(app.reports.headline.rows), 17)
             self.assertGreaterEqual(len(app.reports.charts), 8)
             app.reports.step_chart(-1)
             self.assertIsNotNone(app.reports.picture.original)

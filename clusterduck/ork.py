@@ -11,8 +11,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .rocket import (DEFAULT_ROUGHNESS, BodySegment, FinSet, MassItem, MotorRef, MotorSlot,
-                     Rocket, combine, make_profile)
+from .rocket import (DEFAULT_ROUGHNESS, DEPLOY_EVENTS, BodySegment, FinSet, MassItem, MotorRef,
+                     MotorSlot, RecoveryDevice, Rocket, combine, make_profile)
 
 BODY_TAGS = ("nosecone", "bodytube", "transition")
 FIN_TAGS = ("trapezoidfinset", "ellipticalfinset", "freeformfinset")
@@ -291,9 +291,46 @@ class _Parser:
             if override.get("configid") == config:
                 event = _text(override, "ignitionevent", event)
                 delay = _num(override, "ignitiondelay", delay)
+        # the ejection charge fires this long after burnout; 'none' is a plugged motor
+        ejection = _optional(motor, "delay") if motor is not None else None
         for y, z in positions:
             self.rocket.slots.append(MotorSlot(_name(elem), y, z, x_front + length + overhang,
-                                               radius, ref, event.lower(), delay))
+                                               radius, ref, event.lower(), delay, ejection))
+
+    def recovery_device(self, elem, density):
+        """Drag and deployment of a parachute or streamer, as OpenRocket computes them."""
+        name = _name(elem)
+        if elem.tag == "parachute":
+            diameter = _num(elem, "diameter", 0.3)
+            area = math.pi * (diameter / 2) ** 2
+            auto_cd = 0.8  # Parachute.DEFAULT_CD; OpenRocket does not compute parachute drag
+        else:
+            length = _num(elem, "striplength", 0.5)
+            area = length * _num(elem, "stripwidth", 0.05)
+            # Streamer.getComponentCD, which depends on the material's surface density
+            auto_cd = min(0.034 * ((density + 0.025) / 0.105) * (length + 1) / max(length, 1e-9), 0.4)
+        cd_text = _text(elem, "cd", "auto").lower()
+        cd_auto = cd_text.startswith("auto")
+        cd = _number(cd_text)
+        if cd_auto and (elem.tag == "streamer" or cd is None):
+            cd = auto_cd  # a streamer's automatic value is always recomputed
+        event = _text(elem, "deployevent", "ejection").lower()
+        altitude = _num(elem, "deployaltitude", 200.0)
+        delay = _num(elem, "deploydelay", 0.0)
+        for override in elem.findall("deploymentconfiguration"):
+            if override.get("configid") == self.rocket.config_id:
+                event = _text(override, "deployevent", event).lower()
+                altitude = _num(override, "deployaltitude", altitude)
+                delay = _num(override, "deploydelay", delay)
+        if event not in DEPLOY_EVENTS:
+            self.warn(f"'{name}' deploys at {event}, which a one-body flight cannot fly; "
+                      "it is never deployed")
+            event = "never"
+        if area <= 0 or cd <= 0:
+            self.warn(f"'{name}' has no drag area; it is ignored in the descent")
+            return
+        self.rocket.recovery.append(RecoveryDevice(name, elem.tag, area, cd, cd_auto, event,
+                                                   altitude, delay, _text(elem, "id")))
 
     def children(self, elem, parent):
         items = []
@@ -383,6 +420,8 @@ class _Parser:
                         * _density(elem, 0.067))
             else:
                 mass = _num(elem, "cordlength", 0.4) * _density(elem, 0.0018)
+            if tag in ("parachute", "streamer"):
+                self.recovery_device(elem, _density(elem, 0.067))
             own = [_annulus_item(name, mass / len(parent.offsets), x, length, radius, 0.0,
                                  py + dy, pz + dz) for py, pz in parent.offsets]
             return _apply_overrides(elem, own, [], x, length), x + length
@@ -550,6 +589,41 @@ def _read_atmosphere(element, rocket):
             rocket.conditions[key] = value
 
 
+def _read_saved_flight(simulations, rocket):
+    """What OpenRocket's own simulation of this configuration flew: its summary, its events
+    (deployments named after their devices) and where it landed."""
+    names = {device.id: device.name for device in rocket.recovery if device.id}
+    for simulation in simulations:
+        if simulation.get("status", "").lower() in ("outdated", "notsimulated", "external"):
+            continue
+        data = simulation.find("flightdata")
+        branch = data.find("databranch") if data is not None else None
+        if branch is None:
+            continue
+        saved = {key: _number(data.get(key)) for key in
+                 ("maxaltitude", "timetoapogee", "flighttime", "groundhitvelocity",
+                  "deploymentvelocity")}
+        events = []
+        for event in branch.findall("event"):
+            kind, time = event.get("type", ""), _number(event.get("time"))
+            if time is None or kind in ("simwarn",):
+                continue
+            events.append((kind, time, names.get(event.get("source"), "")))
+        saved["events"] = events
+        types = [t.strip().lower().replace("_", " ") for t in branch.get("types", "").split(",")]
+        columns = [(("position x", "position east of launch"), "east"),
+                   (("position y", "position north of launch"), "north")]
+        points = branch.findall("datapoint")
+        if points:
+            last = (points[-1].text or "").split(",")
+            for aliases, key in columns:
+                index = next((types.index(a) for a in aliases if a in types), None)
+                if index is not None and index < len(last):
+                    saved["landing_" + key] = _number(last[index])
+        rocket.saved_flight = saved
+        return
+
+
 def _read_simulations(root, rocket):
     section = root.find("simulations")
     if section is None:
@@ -578,6 +652,10 @@ def _read_simulations(root, rocket):
         if (_text(conditions, "windmodeltype") or "").strip().lower() == "multilevel":
             rocket.conditions["wind_model"] = "multilevel"
         _read_atmosphere(conditions.find("atmosphere"), rocket)
+        warning = _optional(conditions, "recoveryspeedwarning")
+        if warning is not None and warning > 0:
+            rocket.recovery_speed_warning = warning
+    _read_saved_flight(matching, rocket)
     unrecognised = False
     for simulation in matching:
         if simulation.get("status", "").lower() in ("outdated", "notsimulated", "external"):
@@ -693,5 +771,8 @@ def load_rocket(path, config=None, fill_motor=None):
                        "or fill every mount with --motor NAME")
     if combine(rocket.mass_items).mass <= 0:
         raise OrkError("the estimated structural mass is zero; check materials or use --dry-mass")
+    if len(stages) > 1 and rocket.recovery:
+        parser.warn("every recovery device acts on the whole rocket: the stages do not separate, "
+                    "so the descent is that of one body under all of them")
     _read_simulations(root, rocket)
     return rocket

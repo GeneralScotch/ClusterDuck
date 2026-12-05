@@ -179,6 +179,10 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--fail-motor N` | force motor N to fail (what-if) | |
 | `--misalign DEG` | thrust misalignment | 0 |
 | `--sweep 0 25 50 100` | repeat at several ignition scatters | off |
+| `--no-descent` | stop every run at apogee instead of flying the descent | descent flown when the design has a parachute or streamer |
+| `--delay-sigma` / `--delay-units` | ejection delay scatter, in `s` or `pct` of each motor's rated delay | 0, s |
+| `--delay-dist` | `normal`, `uniform` (within +/- the scatter), `lognormal` | normal |
+| `--charge-fail PCT` | chance each motor's ejection charge does not fire | 0 % |
 | `--weather` | weather model (see [Weather](#weather)) | auto |
 | `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | speed from the .ork, else 2 m/s; from the west |
 | `--rail-length`, `--rail-angle` | launch rail | from the .ork, else 1 m vertical |
@@ -231,6 +235,45 @@ highlight on and off on the charts over time. Two of the highlights show speed:
 amber while the rocket is transonic (Mach 0.8 to 1.5) and red while it is
 supersonic (over Mach 1.5), darker where half the runs or more are.
 
+## Recovery
+
+When the design has parachutes or streamers, each run flies on past apogee and
+lands. ClusterDuck reads from the `.ork` file each device's diameter (or strip
+size), drag coefficient and deployment event (ejection charge, apogee, an
+altitude on the way down, or launch), its delay, and any override for the chosen
+motor configuration, plus each motor's ejection delay (`none` means plugged).
+
+The descent copies OpenRocket's model, read from its source:
+
+* A motor's charge fires its delay after that motor burns out. The first charge
+  to fire deploys the devices set to the ejection charge. A motor that never lit,
+  or whose charge fails, fires nothing.
+* A device deploys at its event plus its delay (at least 1 ms). An altitude
+  event is a downward crossing of that height above the pad.
+* Once a device is out, the rocket is a point mass: drag is the sum of each
+  deployed device's drag coefficient times its area, against the airspeed, and
+  the attitude is no longer flown. Until then it flies six degrees of freedom,
+  coasting nose-over after apogee if nothing has deployed.
+* An automatic drag coefficient is 0.8 for a parachute, and for a streamer
+  OpenRocket's formula from its length and material.
+* A deployment while any motor is still producing thrust stops the run, as it
+  stops an OpenRocket simulation. Deployments faster than the design's warning
+  speed (OpenRocket's default 20 m/s) are counted in the report.
+
+The report adds a **Recovery** section: the devices, what each did over the
+runs (when and how fast it opened, the descent rate under it), altitude and
+descent rate from launch to landing, how the timing of the ejection charge sets
+the speed at deployment, and the landing positions. When the design holds an
+up-to-date OpenRocket simulation, its events and landing point are listed beside
+the nominal run. Descent results are added to `runs.csv`.
+
+On the J453 three-motor design (drogue at apogee, main at 250 m), the descent
+rates match OpenRocket's saved flight to within 1 %: 21.5 against 21.4 m/s
+from apogee to the main, 6.33 against 6.39 m/s under the main, and the main
+opens at 20.8 m/s in both.
+
+The extra studies (sources of scatter, ignition sweep) stop at apogee.
+
 ## How it works
 
 * Rigid-body six degrees of freedom, RK4, 2 ms steps while motors burn.
@@ -274,8 +317,10 @@ interaction with the body, so its centre of pressure lies further aft (by 0.4 to
 which shows less stability. ClusterDuck also lowers base drag while motors burn,
 so its drag under thrust is lower.
 
-No staging (multi-stage designs fly as one body), pods, side
-boosters or recovery. Mass and CG are estimated from the components unless the
+No staging (multi-stage designs fly as one body, and every recovery device acts
+on that one body), pods or side boosters. Under a canopy the rocket's own drag
+and canopy opening time are left out, as in OpenRocket's landing model; unlike
+OpenRocket, the Coriolis force is left out too. Mass and CG are estimated from the components unless the
 file holds an up-to-date saved simulation or you give `--dry-mass`/`--dry-cg`.
 Compare the printed mass, CG, CP and margin with OpenRocket before trusting the
 results. This is a risk-exploration tool, not a safety certification.

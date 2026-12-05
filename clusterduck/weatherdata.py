@@ -62,16 +62,22 @@ STATIONS = {"03005": ("Lerwick", 60.14, -1.18), "03238": ("Albemarle", 55.02, -1
 
 OPENROCKET_DEFAULT_SITE = (28.61, -80.60)  # what a design holds when no site was ever set
 
-# UK club launch sites: short name -> (name, latitude, longitude). Found December 2026 from the
-# clubs' own pages; some points are a postcode or village, so near the field but not on it.
+# UK club launch sites: short name -> (name, latitude, longitude). Checked December 2026:
+# ears, mrc and sara are the clubs' own map points for the field (sara's pin is on the moor at
+# about 250 m, as the club states); the rest are a village or postcode near the field.
 SITES = {"ears": ("EARS, Elsworth, Cambridgeshire", 52.2534, -0.0861),
          "mrc": ("Midland Rocketry, Twycross", 52.6639, -1.5274),
-         "sara": ("SARA, Fairlie Moor, Ayrshire", 55.737, -4.859),
+         "sara": ("SARA, Fairlie Moor, Ayrshire", 55.7269, -4.8107),
          "fog": ("Fins Over Gwent, Redwick", 51.5547, -2.8330),
          "bishopscourt": ("Ulster Rocketry, Bishopscourt", 54.304, -5.582),
          "gortin": ("Ulster Rocketry, Gortin", 54.718, -7.233),
          "nwr": ("North West Rocketry, Out Rawcliffe", 53.8711, -2.8768),
          "larf": ("LARF, Heckington, Lincolnshire", 52.98, -0.29)}
+
+# Exact launch pad positions, where known: short name -> (latitude, longitude). A pad listed
+# here may have an aerial image in clusterduck/sites/ for the landing map.
+# sara: 55°43'35.8"N 4°48'41.7"W, given by the user in December 2026.
+PADS = {"sara": (55.726611, -4.811583)}
 
 
 class WeatherError(ValueError):

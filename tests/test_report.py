@@ -320,7 +320,7 @@ class InTheReport(unittest.TestCase):
                     self.assertTrue(report.chart_bytes(*other).startswith(b"\x89PNG"))
                     self.assertTrue(os.path.isfile(os.path.join(folder, other[0] + ".png")))
             self.assertIsNone(report.variant("thrust", "all"))
-            self.assertEqual(len(report.headline), 12)
+            self.assertEqual(len(report.headline), 17)  # 12, and 5 for the descent
             saved = report.chart_data()
             self.assert_same(shown(self.figure(draw_time_chart, "flight_boost", saved)),
                              shown(self.figure(draw_time_chart, "flight_boost", self.data)))

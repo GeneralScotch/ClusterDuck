@@ -17,6 +17,11 @@ G0 = 9.80665
 
 STATUS = {0: "timed out", 1: "apogee", 2: "arced over under thrust",
           3: "hit the ground", 4: "never left the rail"}
+# how a run that flies on past apogee ends
+LANDING = {0: "timed out", 1: "landed under recovery", 2: "landed without recovery",
+           3: "deployed under thrust", 4: "never left the rail"}
+TRACK_KEYS = ("east", "north", "altitude", "speed", "vz")
+THRUST_EPSILON = 1e-6  # N: OpenRocket stops a flight that deploys while a motor is producing thrust
 
 RECORD_KEYS = ("east", "north", "altitude", "speed", "mach", "aoa", "tilt", "rate", "margin",
                "zeta", "trim", "thrust", "cot_y", "cot_z", "cot_offset", "moment",
@@ -84,6 +89,27 @@ class Batch:
                         + vehicle.burn_time * inputs.burn_scale[self.ids], 0.0)
         self.burn_end = ends.max(axis=1)
         self.last_ignition = np.where(self.lit, inputs.ignition[self.ids], 0.0).max(axis=1)
+
+        # Recovery, following OpenRocket's event engine: a motor's ejection charge fires its
+        # delay after that motor burns out; a device deploys max(1 ms, its delay) after its event.
+        self.descent = bool(settings.descent)
+        self.devices = list(vehicle.rocket.recovery) if self.descent else []
+        D = len(self.devices)
+        self.cda = np.array([d.cda for d in self.devices])
+        self.deploy_delay = np.array([max(0.001, d.deploy_delay) for d in self.devices])
+        self.falling = np.zeros(self.B, bool)  # under a canopy: flown as a point mass
+        self.cda_now = np.zeros(self.B)
+        self.deploy_due = np.full((self.B, D), np.inf)
+        delays = (inputs.eject_delay[self.ids] if inputs.eject_delay is not None
+                  else np.full((self.B, vehicle.n_motors), np.nan))
+        charge = np.where(self.lit & np.isfinite(delays), ends + np.nan_to_num(delays), np.inf)
+        self.eject_time = charge.min(axis=1)
+        self.eject_motor = np.where(np.isfinite(self.eject_time), charge.argmin(axis=1) + 1, 0)
+        for j, device in enumerate(self.devices):
+            if device.deploy_event == "ejection":
+                self.deploy_due[:, j] = self.eject_time + self.deploy_delay[j]
+            elif device.deploy_event == "launch":
+                self.deploy_due[:, j] = self.deploy_delay[j]
 
     def motors_at(self, t):
         table = self.table
@@ -241,24 +267,64 @@ class Batch:
         }
         return dy, diag
 
+    def descent_rates(self, t, y):
+        """OpenRocket's landing model: a point mass with the drag of every deployed device,
+        sum(Cd * area), along the airspeed, and gravity. Attitude is not flown."""
+        pos, vel = y[:, 0:3], y[:, 3:6]
+        _, fraction, _ = self.motors_at(t)
+        mass = self.v.mass_properties(fraction)[0]
+        air = vel - self.weather.wind(t, pos[:, 2])
+        rho = self.weather.atmosphere(pos[:, 2])[0]
+        k = 0.5 * rho * self.cda_now * np.linalg.norm(air, axis=1) / mass
+        dy = np.zeros_like(y)
+        dy[:, 0:3] = vel
+        dy[:, 3:6] = -k[:, None] * air
+        dy[:, 5] -= G0
+        return dy
+
+    def derivative(self, t, y, on_rail):
+        if not self.falling.any():
+            return self.evaluate(t, y, on_rail)
+        dy = np.zeros_like(y) if self.falling.all() else self.evaluate(t, y, on_rail)
+        dy[self.falling] = self.descent_rates(t, y)[self.falling]
+        return dy
+
+    def stiff_step_ms(self, t, y, active):
+        """The longest step that keeps a freshly opened canopy's drag stable: one over
+        d(drag acceleration)/d(speed), in whole milliseconds."""
+        rows = active & self.falling
+        if not rows.any():
+            return None
+        _, fraction, _ = self.motors_at(t)
+        mass = self.v.mass_properties(fraction)[0]
+        air = y[:, 3:6] - self.weather.wind(t, y[:, 2])
+        rho = self.weather.atmosphere(y[:, 2])[0]
+        rate = rho * self.cda_now * np.linalg.norm(air, axis=1) / mass
+        fastest = float(rate[rows].max())
+        return max(1, int(1000 / fastest)) if fastest > 0 else None
+
     def rk4(self, t, dt, y, on_rail, h):
         """One Runge-Kutta step. Forces are sampled across t..t+dt; h is each run's step length."""
-        k1 = self.evaluate(t, y, on_rail)
-        k2 = self.evaluate(t + dt / 2, y + h / 2 * k1, on_rail)
-        k3 = self.evaluate(t + dt / 2, y + h / 2 * k2, on_rail)
-        k4 = self.evaluate(t + dt, y + h * k3, on_rail)
+        k1 = self.derivative(t, y, on_rail)
+        k2 = self.derivative(t + dt / 2, y + h / 2 * k1, on_rail)
+        k3 = self.derivative(t + dt / 2, y + h / 2 * k2, on_rail)
+        k4 = self.derivative(t + dt, y + h * k3, on_rail)
         new = y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
         new[:, 6:10] /= np.linalg.norm(new[:, 6:10], axis=1)[:, None]
         return new
 
     def run(self):
-        """Integrate until every run in the batch has finished."""
+        """Integrate until every run in the batch has finished: at apogee, or with descent on,
+        on the ground."""
         s = self.s
-        B = self.B
+        B, D = self.B, len(self.devices)
+        descent = self.descent
         burn_ms = int(round(s.dt_burn * 1000))
         coast_ms = int(round(s.dt_coast * 1000))
         record_ms = int(round(s.record_dt * 1000))
-        if min(burn_ms, coast_ms, record_ms) < 1:
+        descent_ms = int(round(s.dt_descent * 1000))
+        track_ms = int(round(s.track_dt * 1000))
+        if min(burn_ms, coast_ms, record_ms) < 1 or descent and min(descent_ms, track_ms) < 1:
             raise ValueError("time steps must be at least 1 ms")  # the clock counts whole milliseconds
         table_end = (self.table.thrust.shape[0] - 1) * self.table.dt
         coast_from = int(math.ceil(table_end * 1000 / record_ms)) * record_ms
@@ -275,6 +341,18 @@ class Batch:
         max_speed = np.zeros(B)
         records = {key: [] for key in RECORD_KEYS}
         times = []
+        if descent:
+            for key in ("apogee_time", "land_time", "land_east", "land_north", "land_rate",
+                        "eject_vz"):
+                info[key] = np.full(B, np.nan)
+            for key in ("deploy_time", "deploy_altitude", "deploy_speed", "rate_before"):
+                info[key] = np.full((B, D), np.nan)
+            landing = np.zeros(B, int)
+            deployed = np.zeros((B, D), bool)
+            past_top = np.zeros(B, bool)
+            track = {key: [] for key in TRACK_KEYS}
+            track_times = []
+        ascent_over = done  # runs whose ascent records have ended
 
         def record(t, finished_earlier):
             _, diag = self.evaluate(t, y, on_rail, diagnostics=True)
@@ -282,11 +360,36 @@ class Batch:
                 records[key].append(np.where(finished_earlier, np.nan, diag[key]).astype(np.float32))
             times.append(t)
 
+        def record_track(t, finished_earlier):
+            values = {"east": y[:, 0], "north": y[:, 1], "altitude": np.maximum(y[:, 2], 0.0),
+                      "speed": np.linalg.norm(y[:, 3:6], axis=1), "vz": y[:, 5]}
+            for key in TRACK_KEYS:
+                track[key].append(np.where(finished_earlier, np.nan, values[key]).astype(np.float32))
+            track_times.append(t)
+
         record(0.0, done)
+        if descent:
+            record_track(0.0, done)
         t_ms = 0
-        limit_ms = int(s.max_time * 1000)
+        limit_ms = int(s.time_limit * 1000)
         while not done.all() and t_ms < limit_ms:
             step_ms = burn_ms if t_ms < coast_from else coast_ms
+            if descent:
+                active = ~done
+                if not (active & ~self.falling).any():
+                    step_ms = descent_ms  # every run is under a canopy
+                stiff = self.stiff_step_ms(t_ms / 1000, y, active)
+                if stiff is not None:
+                    step_ms = min(step_ms, stiff)
+                pending = self.deploy_due[active][~deployed[active]]
+                pending = pending[np.isfinite(pending)]
+                if len(pending):  # land on the next deployment
+                    due_ms = int(math.ceil(round(pending.min() * 1000, 6)))
+                    if due_ms > t_ms:
+                        step_ms = min(step_ms, due_ms - t_ms)
+                if not ascent_over.all():
+                    step_ms = min(step_ms, record_ms - t_ms % record_ms)
+                step_ms = min(step_ms, track_ms - t_ms % track_ms)
             dt = step_ms / 1000
             t = t_ms / 1000
             new = self.rk4(t, dt, y, on_rail, dt)
@@ -322,26 +425,107 @@ class Batch:
             apogee = np.where(active, np.maximum(apogee, y[:, 2]), apogee)
             max_speed = np.where(active, np.maximum(max_speed, np.linalg.norm(y[:, 3:6], axis=1)),
                                  max_speed)
-            top = active & ~on_rail & (y[:, 5] <= 0) & (t >= self.last_ignition) & (y[:, 2] > 0)
+            rising = active & ~past_top if descent else active
+            top = rising & ~on_rail & (y[:, 5] <= 0) & (t >= self.last_ignition) & (y[:, 2] > 0)
             ground = active & ~on_rail & ~top & (y[:, 2] < 0)
             stuck = active & on_rail & (t > self.burn_end + 0.1)
             status[top] = np.where(t < self.burn_end[top] - 0.1, 2, 1)
-            status[ground] = 3
+            status[ground & rising] = 3
             status[stuck] = 4
-            ended = top | ground | stuck
-            info["end_time"][ended] = t
-            info["end_east"][ended] = y[ended, 0]
-            info["end_north"][ended] = y[ended, 1]
-            info["end_altitude"][ended] = y[ended, 2]
-            if t_ms % record_ms == 0:
-                record(t, done)
+            ascent_end = top | (ground & rising) | stuck
+            info["end_time"][ascent_end] = t
+            info["end_east"][ascent_end] = y[ascent_end, 0]
+            info["end_north"][ascent_end] = y[ascent_end, 1]
+            info["end_altitude"][ascent_end] = y[ascent_end, 2]
+            if descent:
+                ended, previous_over = self._descent_events(
+                    t, dt, y, previous, active, on_rail, top, ground, stuck, info, landing,
+                    deployed, past_top)
+                ascent_over = done | past_top | self.falling
+                if not previous_over.all() and t_ms % record_ms == 0:
+                    record(t, previous_over)
+                if t_ms % track_ms == 0:
+                    record_track(t, done)
+            else:
+                ended = ascent_end
+                if t_ms % record_ms == 0:
+                    record(t, done)
             done = done | ended
 
         unfinished = ~done
-        info["end_time"][unfinished] = t_ms / 1000
-        info["end_east"][unfinished] = y[unfinished, 0]
-        info["end_north"][unfinished] = y[unfinished, 1]
-        info["end_altitude"][unfinished] = y[unfinished, 2]
+        info["end_time"][unfinished & np.isnan(info["end_time"])] = t_ms / 1000
+        for key, column in (("end_east", 0), ("end_north", 1), ("end_altitude", 2)):
+            blank = unfinished & np.isnan(info[key])
+            info[key][blank] = y[blank, column]
         info.update(status=status, apogee=apogee, max_speed=max_speed, burn_end=self.burn_end)
         stacked = {key: np.stack(records[key], axis=1) for key in RECORD_KEYS}
-        return np.array(times), stacked, info
+        if not descent:
+            return np.array(times), stacked, info
+        if t_ms % track_ms:
+            record_track(t_ms / 1000, done)
+        landing[unfinished & (status != 4)] = 0
+        info.update(landing=landing, eject_time=np.where(np.isfinite(self.eject_time),
+                                                         self.eject_time, np.nan),
+                    eject_motor=self.eject_motor.astype(float))
+        tracked = {key: np.stack(track[key], axis=1) for key in TRACK_KEYS}
+        return np.array(times), stacked, info, np.array(track_times), tracked
+
+    def _descent_events(self, t, dt, y, previous, active, on_rail, top, ground, stuck, info,
+                        landing, deployed, past_top):
+        """Apogee, deployments and landing of one step. Returns the runs that ended and the
+        runs whose ascent records had already ended before this step."""
+        previous_over = ~active | past_top | self.falling
+        info["apogee_time"][top] = t
+        firing = active & np.isnan(info["eject_vz"]) & (self.eject_time <= t)
+        if firing.any():  # vertical speed when the first charge fires; positive: still climbing
+            part = np.clip((self.eject_time - (t - dt)) / dt, 0.0, 1.0)
+            vz = previous[:, 5] + part * (y[:, 5] - previous[:, 5])
+            info["eject_vz"][firing] = vz[firing]
+        past_top |= top
+        free = active & ~on_rail
+        for j, device in enumerate(self.devices):
+            waiting = free & ~deployed[:, j] & ~np.isfinite(self.deploy_due[:, j])
+            if device.deploy_event == "apogee":
+                self.deploy_due[waiting & top, j] = t + self.deploy_delay[j]
+            elif device.deploy_event == "altitude":
+                # a downward crossing of the altitude, as OpenRocket's ALTITUDE event
+                height = device.deploy_altitude
+                crossed = waiting & (previous[:, 2] >= height) & (y[:, 2] <= height)
+                if crossed.any():
+                    fall = np.maximum(previous[:, 2] - y[:, 2], 1e-12)
+                    at = t - dt * (height - y[:, 2]) / fall
+                    self.deploy_due[crossed, j] = at[crossed] + self.deploy_delay[j]
+
+        due = active[:, None] & ~deployed & (self.deploy_due <= t + 1e-9)
+        aborted = np.zeros(self.B, bool)
+        if due.any():
+            opening = due.any(axis=1)
+            thrust = self.motors_at(t)[0].sum(axis=1)
+            aborted = opening & (thrust > THRUST_EPSILON)
+            speed = np.linalg.norm(y[:, 3:6], axis=1)
+            for j in range(len(self.devices)):
+                rows = due[:, j]
+                info["deploy_time"][rows, j] = t
+                info["deploy_altitude"][rows, j] = y[rows, 2]
+                info["deploy_speed"][rows, j] = speed[rows]
+                info["rate_before"][rows, j] = -y[rows, 5]
+            deployed |= due & ~aborted[:, None]
+            opened = opening & ~aborted & ~self.falling
+            y[opened, 10:13] = 0.0  # the attitude is no longer flown
+            self.falling |= opening & ~aborted
+            self.cda_now = (deployed * self.cda).sum(axis=1) if len(self.devices) else self.cda_now
+            landing[aborted] = 3
+
+        landed = ground & ~aborted
+        if landed.any():
+            # where the step crossed the ground
+            fall = np.maximum(previous[:, 2] - y[:, 2], 1e-12)
+            part = np.clip(previous[:, 2] / fall, 0.0, 1.0)
+            at = previous + part[:, None] * (y - previous)
+            info["land_time"][landed] = t - (1 - part[landed]) * dt
+            info["land_east"][landed] = at[landed, 0]
+            info["land_north"][landed] = at[landed, 1]
+            info["land_rate"][landed] = -at[landed, 5]
+            landing[landed] = np.where(deployed[landed].any(axis=1), 1, 2)
+        landing[stuck] = 4
+        return landed | aborted | stuck, previous_over

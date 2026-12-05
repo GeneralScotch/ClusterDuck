@@ -232,6 +232,29 @@ class MotorSlot:
     motor: MotorRef
     ignition_event: str
     ignition_delay: float
+    ejection_delay: float | None = None  # s after burnout; None = plugged (no charge)
+
+
+# OpenRocket's deployment events that a one-body flight can fly
+DEPLOY_EVENTS = ("ejection", "apogee", "altitude", "launch", "never")
+
+
+@dataclass
+class RecoveryDevice:
+    """A parachute or streamer, as OpenRocket's RecoveryDevice and DeploymentConfiguration."""
+    name: str
+    kind: str  # "parachute" or "streamer"
+    area: float  # m^2
+    cd: float
+    cd_auto: bool
+    deploy_event: str  # one of DEPLOY_EVENTS
+    deploy_altitude: float = 200.0  # m above the launch site, crossed going down
+    deploy_delay: float = 0.0  # s after the event
+    id: str = ""
+
+    @property
+    def cda(self):
+        return self.cd * self.area
 
 
 @dataclass
@@ -249,6 +272,9 @@ class Rocket:
     saved_launch_mass: float | None = None
     saved_launch_cg: float | None = None
     nose_shape: str = "ogive"
+    recovery: list = field(default_factory=list)  # RecoveryDevice
+    recovery_speed_warning: float = 20.0  # m/s, OpenRocket's high-speed deployment warning
+    saved_flight: dict = field(default_factory=dict)  # events and landing of the saved simulation
     warnings: list = field(default_factory=list)
 
     @property

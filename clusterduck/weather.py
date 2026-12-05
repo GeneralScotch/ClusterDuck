@@ -166,7 +166,7 @@ def pink_noise(white):
 
 def _gauss_markov(settings, run_ids):
     """East and north gusts of unit standard deviation, (times, runs, 2); run 0 has none."""
-    n = int(settings.max_time / GUST_STEP) + 2
+    n = int(settings.time_limit / GUST_STEP) + 2
     white = np.stack([np.random.default_rng([settings.seed, 2, int(run)]).standard_normal((n, 2))
                       for run in run_ids], axis=1)
     return correlated_noise(white, GUST_STEP, GUST_TAU)
@@ -305,7 +305,7 @@ class _MultilayerField:
         deviation = np.array([level.deviation for level in weather.levels])
         self.gust = None
         if gusts and deviation.any():
-            samples = int(s.max_time / PINK_STEP) + 2
+            samples = int(s.time_limit / PINK_STEP) + 2
             noise = np.zeros((samples, runs, count), np.float32)
             for j in np.flatnonzero(deviation):  # every level has its own stream, as in OpenRocket
                 white = np.stack([np.random.default_rng([s.seed, 3, int(run), int(j)])
