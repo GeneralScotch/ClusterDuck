@@ -516,7 +516,7 @@ class Batch:
             y[sel, 3:6] = vel + np.cross(spin, up)
             if self.drops:
                 self.drops[k - 1].start(self, sel, t, pos + away, vel + np.cross(spin, away),
-                                        mb, old, xb)
+                                        mb, old, xb, axis=r[:, :, 0], spin=spin, fraction=f)
                 carried = np.flatnonzero((self.dev_stage >= k) & (self.dev_stage < old))
                 if len(carried):  # which body each device rides on, for its descent rate
                     info["device_body"][np.ix_(np.flatnonzero(sel), carried)] = k
@@ -755,6 +755,7 @@ class Batch:
                     held=self.inhibited.sum(axis=1).astype(float))
         if self.drops:
             info["drop_apogee"] = np.stack([drop.peak for drop in self.drops], axis=1)
+            info["drop_tumble_time"] = np.stack([drop.tumble_time for drop in self.drops], axis=1)
         stacked = {key: np.stack(records[key], axis=1) for key in RECORD_KEYS}
         if not descent:
             return np.array(times), stacked, info
@@ -833,9 +834,22 @@ class Batch:
         return landed | aborted | stuck, previous_over
 
 
+TUMBLE_AOA = math.pi / 3  # rad: the smoothed angle of attack past which a stage tumbles
+TUMBLE_FILTER_TIME = 0.05  # s: smoothing of that angle for a body with no natural frequency
+TUMBLE_MIN_PRESSURE = 1.0  # Pa: below this dynamic pressure the angle is not followed
+PITCH_STEP = 0.002  # s: longest step while the attitude of a dropped stage is followed
+SEED_AOA = 1e-4  # rad: least angle of attack a dropped stage starts with
+
+
 class _Drop:
     """The stage that leaves at one separation (and any below it), one per run, flown as a point
-    mass: tumbling until one of its parachutes or streamers opens, as OpenRocket does it."""
+    mass: tumbling until one of its parachutes or streamers opens, as OpenRocket does it.
+
+    A stage that is unstable alone first flies nose first while its attitude is followed (its
+    axis and pitch rate, turned by its own normal force; no damping, no lift on its path), as
+    OpenRocket flies a stage that has left. Like OpenRocket 26.11 it starts to tumble when its
+    angle of attack, smoothed with a 0.05 s time constant, passes 60 degrees. A stable stage
+    flies nose first until its apogee and tumbles after it."""
 
     def __init__(self, batch, stage):
         B, D = batch.B, len(batch.devices)
@@ -848,19 +862,35 @@ class _Drop:
         self.stream = np.zeros(B)
         self.peak = np.full(B, np.nan)
         self.top = np.zeros(B, bool)
-        self.tumbling = np.zeros(B, bool)  # cannot fly nose first: tumbles from the start
+        self.tumbling = np.zeros(B, bool)  # past the tumble condition: flies with tumble_cda
+        self.flying = np.zeros(B, bool)  # unstable, attitude followed until it tumbles
+        self.axis = np.zeros((B, 3))  # world direction of its nose
+        self.omega = np.zeros((B, 3))  # world angular velocity, rad/s
+        self.filtered = np.zeros(B)  # smoothed angle of attack, rad
+        self.pitch_force = np.zeros((B, 1))  # per row, Vehicle.part_pitch's normal force table
+        self.pitch_x = np.zeros((B, 1))  # and its centre of pressure table, m from the nose
+        self.x_cg = np.zeros(B)  # m from the nose
+        self.inertia = np.ones(B)  # transverse, kg m^2
+        self.tumble_time = np.full(B, np.nan)
         self.deployed = np.zeros((B, D), bool)
         self.due = np.full((B, D), np.inf)
         self.mine = np.zeros((B, D), bool)
 
-    def start(self, batch, rows, t, pos, vel, mass, high, x_cg):
+    def start(self, batch, rows, t, pos, vel, mass, high, x_cg, axis=None, spin=None,
+              fraction=None):
         """Set the rows going from the state of the stage as it leaves; high is the number of
-        stages the whole rocket had, so that stages stage..high-1 left together."""
+        stages the whole rocket had, so that stages stage..high-1 left together. axis and spin
+        are the world direction of the nose and the angular velocity as it leaves."""
         self.active[rows] = True
         self.pos[rows], self.vel[rows], self.mass[rows] = pos, vel, mass
         self.tumble[rows] = batch.v.tumble_cda(self.stage, high)
         self.stream[rows] = batch.v.stream_cda(self.stage, high)
-        self.tumbling[rows] = batch.v.stage_margin(self.stage, high, x_cg) < 0
+        unstable = np.broadcast_to(batch.v.stage_margin(self.stage, high, x_cg) < 0, (len(pos),))
+        if axis is None:  # no attitude given: an unstable stage tumbles at once
+            self.tumbling[rows] = unstable
+            self.flying[rows] = False
+        else:
+            self._start_pitch(batch, rows, t, pos, vel, high, x_cg, axis, spin, fraction, unstable)
         self.peak[rows] = pos[:, 2]
         self.top[rows] = vel[:, 2] <= 0
         mine = (batch.dev_stage >= self.stage) & (batch.dev_stage < high)
@@ -871,6 +901,112 @@ class _Drop:
             self.due[rows, j] = np.where(self.deployed[rows, j] | ~np.isfinite(due), np.inf,
                                          np.maximum(due, t + 0.001))
         self.cda_now[rows] = self._cda(batch)[rows]
+
+    def _start_pitch(self, batch, rows, t, pos, vel, high, x_cg, axis, spin, fraction, unstable):
+        """Follow the attitude of the rows that are unstable alone, from the attitude and spin
+        the whole rocket had as they left."""
+        idx = np.flatnonzero(rows)
+        self.tumbling[idx] = False
+        self.flying[idx] = unstable
+        self.tumble_time[idx] = np.nan
+        if not unstable.any():
+            return
+        force, x_cp, inertia = batch.v.part_pitch(self.stage, high, x_cg, fraction)
+        if self.pitch_force.shape[1] != len(force):
+            self.pitch_force = np.zeros((len(self.active), len(force)))
+            self.pitch_x = np.zeros((len(self.active), len(force)))
+        self.pitch_force[idx], self.pitch_x[idx] = force, x_cp
+        self.x_cg[idx] = x_cg
+        self.inertia[idx] = inertia
+        a = axis / np.maximum(np.linalg.norm(axis, axis=1), 1e-12)[:, None]
+        air = vel - batch.weather.wind(t, self.pos[:, 2])[idx]  # the wind is per run of the batch
+        u = air / np.maximum(np.linalg.norm(air, axis=1), 1e-9)[:, None]
+        # a stage that leaves exactly along its path would never turn: start it a little off
+        small = np.linalg.norm(np.cross(a, u), axis=1) < SEED_AOA
+        if small.any():
+            ref = np.where((np.abs(u[:, 0]) < 0.9)[:, None], [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]])
+            side = np.cross(u, ref)
+            side /= np.linalg.norm(side, axis=1)[:, None]
+            seeded = math.cos(SEED_AOA) * u + math.sin(SEED_AOA) * side
+            a = np.where(small[:, None] & (np.sum(a * u, axis=1) > 0)[:, None], seeded, a)
+        w = spin - np.sum(spin * a, axis=1)[:, None] * a  # the roll about its own axis is left out
+        self.axis[idx], self.omega[idx] = a, w
+        self.filtered[idx] = np.arccos(np.clip(np.sum(a * u, axis=1), -1.0, 1.0))
+
+    def _pitch_rates(self, batch, t, pos, vel, axis, omega):
+        """For the rows followed nose first: the acceleration the normal force gives the path,
+        the turn rate of the axis and the angular acceleration. The normal force is
+        q * C(sin alpha) * sin(alpha) at the centre of pressure x(sin alpha), with C and x
+        from Vehicle.part_pitch; it lies across the axis, against the cross-flow."""
+        fly = (self.active & self.flying)[:, None]
+        air = vel - batch.weather.wind(t, pos[:, 2])
+        speed = np.linalg.norm(air, axis=1)
+        u = air / np.maximum(speed, 1e-9)[:, None]
+        rho = batch.weather.atmosphere(pos[:, 2])[0]
+        q = 0.5 * rho * speed**2
+        cross = u - np.sum(u * axis, axis=1)[:, None] * axis  # length sin(alpha)
+        sine = np.clip(np.linalg.norm(cross, axis=1), 0.0, 1.0)
+        n = self.pitch_force.shape[1]
+        where = sine * (n - 1)
+        i0 = np.minimum(where.astype(int), max(n - 2, 0))
+        f = (where - i0) if n > 1 else np.zeros_like(where)
+        rows = np.arange(len(sine))
+        i1 = np.minimum(i0 + 1, n - 1)
+        coef = self.pitch_force[rows, i0] * (1 - f) + self.pitch_force[rows, i1] * f
+        x_cp = self.pitch_x[rows, i0] * (1 - f) + self.pitch_x[rows, i1] * f
+        push = -(q * coef / self.mass)[:, None] * cross
+        torque = (q * coef * (x_cp - self.x_cg))[:, None] * np.cross(axis, u)
+        return (np.where(fly, push, 0.0), np.where(fly, np.cross(omega, axis), 0.0),
+                np.where(fly, torque / self.inertia[:, None], 0.0))
+
+    def _rk4(self, batch, t0, dt):
+        """One RK4 step of position and velocity, and of the attitude of the rows followed."""
+        rows = self.active[:, None]
+        p0, v0, a0, w0 = self.pos, self.vel, self.axis, self.omega
+
+        def rates(t, p, v, a, w):
+            push, turn, spin = self._pitch_rates(batch, t, p, v, a, w)
+            return v, self._rates(batch, t, p, v) + push, turn, spin
+
+        k1 = rates(t0, p0, v0, a0, w0)
+        s2 = [x + dt / 2 * k for x, k in zip((p0, v0, a0, w0), k1)]
+        k2 = rates(t0 + dt / 2, *s2)
+        s3 = [x + dt / 2 * k for x, k in zip((p0, v0, a0, w0), k2)]
+        k3 = rates(t0 + dt / 2, *s3)
+        s4 = [x + dt * k for x, k in zip((p0, v0, a0, w0), k3)]
+        k4 = rates(t0 + dt, *s4)
+        new = [x + dt / 6 * (c1 + 2 * c2 + 2 * c3 + c4)
+               for x, c1, c2, c3, c4 in zip((p0, v0, a0, w0), k1, k2, k3, k4)]
+        self.pos, self.vel = np.where(rows, new[0], p0), np.where(rows, new[1], v0)
+        fly = (self.active & self.flying)[:, None]
+        if fly.any():
+            a = new[2] / np.maximum(np.linalg.norm(new[2], axis=1), 1e-12)[:, None]
+            w = new[3] - np.sum(new[3] * a, axis=1)[:, None] * a
+            self.axis, self.omega = np.where(fly, a, a0), np.where(fly, w, w0)
+
+    def _follow(self, batch, t, dt):
+        """OpenRocket 26.11's tumble test: smooth the angle of attack and tumble past 60
+        degrees; not while the dynamic pressure is under 1 Pa, and not once a device is out."""
+        out = self.deployed.any(axis=1)
+        self.flying &= ~(self.active & out)
+        rows = self.active & self.flying
+        if not rows.any():
+            return
+        air = self.vel - batch.weather.wind(t, self.pos[:, 2])
+        speed = np.linalg.norm(air, axis=1)
+        u = air / np.maximum(speed, 1e-9)[:, None]
+        q = 0.5 * batch.weather.atmosphere(self.pos[:, 2])[0] * speed**2
+        alpha = np.arccos(np.clip(np.sum(self.axis * u, axis=1), -1.0, 1.0))
+        gain = 1.0 - math.exp(-dt / TUMBLE_FILTER_TIME)
+        follow = rows & (q >= TUMBLE_MIN_PRESSURE)
+        self.filtered = np.where(follow, self.filtered + gain * (alpha - self.filtered),
+                                 self.filtered)
+        now = rows & (self.filtered > TUMBLE_AOA)
+        if now.any():
+            self.tumbling |= now
+            self.flying &= ~now
+            self.tumble_time[now] = t
+            self.cda_now = np.where(self.active, self._cda(batch), self.cda_now)
 
     def _cda(self, batch):
         """Drag area: the parachutes that have opened, else the stage flying nose first until
@@ -889,19 +1025,15 @@ class _Drop:
 
     def step(self, batch, t0, dt, info):
         t = t0 + dt
-        rows = self.active[:, None]
-        p0, v0 = self.pos, self.vel
-        a1 = self._rates(batch, t0, p0, v0)
-        p2, v2 = p0 + dt / 2 * v0, v0 + dt / 2 * a1
-        a2 = self._rates(batch, t0 + dt / 2, p2, v2)
-        p3, v3 = p0 + dt / 2 * v2, v0 + dt / 2 * a2
-        a3 = self._rates(batch, t0 + dt / 2, p3, v3)
-        p4, v4 = p0 + dt * v3, v0 + dt * a3
-        a4 = self._rates(batch, t, p4, v4)
-        pos = p0 + dt / 6 * (v0 + 2 * v2 + 2 * v3 + v4)
-        vel = v0 + dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4)
+        p0, v0 = self.pos.copy(), self.vel.copy()
         before_z = p0[:, 2].copy()
-        self.pos, self.vel = np.where(rows, pos, p0), np.where(rows, vel, v0)
+        # while an attitude is followed, short enough steps for a fast-turning unstable stage
+        parts = (max(1, int(math.ceil(dt / PITCH_STEP - 1e-9)))
+                 if (self.active & self.flying).any() else 1)
+        h = dt / parts
+        for i in range(parts):
+            self._rk4(batch, t0 + i * h, h)
+            self._follow(batch, t0 + (i + 1) * h, h)
         self.peak = np.where(self.active, np.fmax(self.peak, self.pos[:, 2]), self.peak)
         k = self.stage - 1
 

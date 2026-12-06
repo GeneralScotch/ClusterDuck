@@ -454,6 +454,8 @@ def staging_metrics(study):
             out[f"drop_distance_{k + 1}"] = np.hypot(east, north)
             out[f"drop_rate_{k + 1}"] = info["drop_land_rate"][:, k]
             out[f"drop_apogee_{k + 1}"] = info["drop_apogee"][:, k]
+            if "drop_tumble_time" in info:  # an unstable stage, when it began to tumble
+                out[f"drop_tumble_time_{k + 1}"] = info["drop_tumble_time"][:, k]
     return out
 
 

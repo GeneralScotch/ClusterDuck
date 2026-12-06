@@ -22,7 +22,7 @@ On the Simulate tab, under *Ignition*:
 
 ## Separation
 
-A stage leaves at its event plus its delay. The rocket left behind flies on from its own centre of gravity with the mass, drag and stability of what remains. The stage that leaves is flown as a point mass, only when the descent is flown: nose first until its own apogee, then tumbling (or tumbling at once if it is not stable alone), unless its own parachute opens. Its landing is added to the landing map.
+A stage leaves at its event plus its delay. The rocket left behind flies on from its own centre of gravity with the mass, drag and stability of what remains. The stage that leaves is flown as a point mass, only when the descent is flown, unless its own parachute opens. A stage that is stable alone flies nose first until its own apogee, then tumbles; the open front it was joined by, such as the mouth of an interstage cone, adds drag. A stage that is unstable alone starts nose first too, turned by its own normal force, and tumbles once its angle of attack, smoothed over 0.05 s, passes 60 degrees, as OpenRocket 26.11 does. Its landing is added to the landing map.
 
 ## Side boosters and pods
 

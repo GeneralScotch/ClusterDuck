@@ -253,12 +253,15 @@ class Vehicle:
             return float(part.drag_coefficient(mach, np.array([speed]), np.array([1.2]), 1.8e-5,
                                                0.0)[0] * part.area)
 
-        front, seen = 0.0, set()  # the flat front of each body in these stages
+        # The flat front of each body in these stages: the fore end of its foremost segment, so
+        # the mouth of an interstage cone, a whole open body tube and nothing for a nose cone.
+        foremost = {}
         for seg in self.rocket.segments:
-            if low <= seg.stage < high and seg.chain not in seen:
-                seen.add(seg.chain)
-                front += math.pi * max(seg.fore_radius, seg.aft_radius) ** 2
-        return max(area(self.stacks[high - 1]) - area(self.stacks[low - 1]), 0.0)             + FRONT_FACE_CD * front
+            if low <= seg.stage < high and (seg.chain not in foremost
+                                            or seg.x < foremost[seg.chain].x):
+                foremost[seg.chain] = seg
+        front = sum(math.pi * seg.fore_radius ** 2 for seg in foremost.values())
+        return max(area(self.stacks[high - 1]) - area(self.stacks[low - 1]), 0.0) + FRONT_FACE_CD * front
 
     def stage_margin(self, low, high, x_cg):
         """Static margin, in calibres, of stages low..high-1 flying alone with their CG at
@@ -275,6 +278,35 @@ class Vehicle:
         if force <= 1e-9:
             return np.full(np.shape(x_cg), -1.0)
         return (moment / force - np.asarray(x_cg)) / (2 * radius)
+
+    PITCH_SINES = np.linspace(0.0, 1.0, 21)
+
+    def part_pitch(self, low, high, x_cg, fraction):
+        """What turns and pushes stages low..high-1 flying alone, at low Mach as in stage_margin,
+        tabled over the sine of the angle of attack (PITCH_SINES): the normal force coefficient
+        per unit sine times reference area (m^2; with the body cross-flow and fin stall, so the
+        normal force is q * this * sin(alpha)) and its centre of pressure (m from the nose); and
+        their transverse inertia about their own CG at x_cg (kg m^2), for propellant fractions of
+        shape (..., n_motors) of the whole rocket."""
+        mach = np.array([0.1])
+        sines = self.PITCH_SINES
+        force, moment = np.zeros(len(sines)), np.zeros(len(sines))
+        for count, sign in ((high, 1.0), (low, -1.0)):
+            part = self.stacks[count - 1]
+            for i, s in enumerate(sines):
+                cna, x_cp, _ = part.stability_terms(mach, float(s), 0.0)
+                force[i] += sign * float(cna[0]) * part.area
+                moment[i] += sign * float(cna[0]) * part.area * float(x_cp[0])
+        middle = float(np.mean(np.atleast_1d(x_cg)))
+        x_cp = np.where(force > 1e-9, moment / np.where(force > 1e-9, force, 1.0), middle)
+        force = np.maximum(force, 0.0)
+        inertia = 0.0
+        fraction = np.asarray(fraction)
+        for count, sign in ((high, 1.0), (low, -1.0)):
+            stack = self.stacks[count - 1]
+            m, x, _, _, _, i_trans = stack.mass_properties(fraction[..., :stack.n_motors])
+            inertia = inertia + sign * (i_trans + m * (x - np.asarray(x_cg)) ** 2)
+        return force, x_cp, np.maximum(inertia, 1e-6)
 
     def tumble_cda(self, low, high):
         """Drag coefficient times area of stages low..high-1 tumbling after they separate."""

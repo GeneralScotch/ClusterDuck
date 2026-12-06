@@ -82,10 +82,6 @@ python -m clusterduck myrocket.ork --info
   `airstart_I284W_2xH128W` (outboard motors lit at the centre motor's burnout),
   `two_stage_I435T_I284W` and `dual_deploy_K1100T` (drogue at apogee, main at
   250 m). `python tools/make_examples.py` rewrites them.
-- `openrocket/`: the example designs that come with OpenRocket 26.11 beta,
-  re-saved by OpenRocket with fresh simulations (see `openrocket/SOURCE.md` for
-  what was changed). The pods, tube-fin and simulation-scripting examples are left
-  out because ClusterDuck cannot fly them.
 - `stress/`: the stress-test rockets, some of them unstable on purpose.
 
 ## Thrust curves
@@ -351,11 +347,17 @@ that is left flies on from its own centre of gravity, with the velocity that poi
 had, and with the mass, drag and stability of the stages that remain.
 
 **The stage that leaves** is flown as a point mass, only when the descent is flown
-(the design has a parachute or streamer): nose first with the drag it has on its
-own until its apogee, then tumbling, or tumbling at once if it is not stable alone,
-unless its parachute or streamer opens at one of its own events. The drag while
-tumbling is an estimate. Its landing is added to the landing map, and the descent
-rate of each device is that of the body it is on.
+(the design has a parachute or streamer), unless its parachute or streamer opens at
+one of its own events. A stage that is stable alone flies nose first with the drag it
+has on its own until its apogee, then tumbles. Its open front adds drag: the fore end
+of its foremost part, such as the mouth of an interstage cone, and nothing behind a
+nose cone. A stage that is unstable alone also starts nose first, from the attitude
+and spin the rocket had as it left: its own normal force (with the body cross-flow
+and fin stall) turns it and pushes on its path, until, as in OpenRocket 26.11, its
+angle of attack smoothed over 0.05 s passes 60 degrees and it tumbles (column
+`drop_tumble_time_N` of runs.csv). The drag while tumbling is an estimate. Its
+landing is added to the landing map, and the descent rate of each device is that of
+the body it is on.
 
 Where OpenRocket leaves room, these are the choices made:
 
@@ -475,8 +477,10 @@ than OpenRocket gives them below Mach 1.5. One difference is deliberate:
 ClusterDuck lowers base drag while motors burn, so its drag under thrust is lower.
 
 A separated stage or set of boosters is a point mass, with an estimated drag when it
-tumbles, and is flown only when the descent is. The copies in a set of boosters
-cannot part from one another or come down differently. The air between pods and
+tumbles, and is flown only when the descent is. While an unstable one is followed
+before it tumbles, its pitch has no damping and its drag along its axis stays the
+nose-first drag. The copies in a set of boosters cannot part from one another or
+come down differently. The air between pods and
 boosters is not modelled: no interference, no extra drag from their wakes. Under a
 canopy the rocket's own drag
 and canopy opening time are left out, as in OpenRocket's landing model; unlike
@@ -508,12 +512,12 @@ shown once when the window is first opened.
 | --- | --- |
 | `clusterduck/` | The program: simulation, report, command line, and the window in `gui/` |
 | `clusterduck/help/` | The help pages shown with F1 |
-| `examples/` | Example designs; `examples/openrocket/` holds OpenRocket's own examples and `examples/stress/` the stress-test rockets |
+| `examples/` | Example designs; `examples/stress/` holds the stress-test rockets |
 | `motors/` | OpenRocket's motor database |
 | `assets/` | Logo and icon |
-| `tests/` | Unit tests; `tests/stress/` holds the stress-test scripts and write-ups |
+| `tests/` | Unit tests; `tests/stress/` holds the stress-test scripts |
 | `tools/` | Helper scripts, such as the one that rewrites the example designs |
-| `docs/` | Stress-test plan and findings, and update notes |
+| `docs/` | Stress-test plan and findings |
 
 `results/` (reports) and `simulations/` (saved settings) are made as you use
 ClusterDuck and are not kept in git.
@@ -528,5 +532,4 @@ python -m unittest discover tests
 
 MIT; see [LICENSE](LICENSE). The aerial images in `clusterduck/sites/` are not
 covered: they belong to their sources, credited in the JSON file beside each
-image. Nor are the designs in `examples/openrocket/`, which come from OpenRocket
-and are under the GNU GPL v3.0 (see `examples/openrocket/SOURCE.md`).
+image.

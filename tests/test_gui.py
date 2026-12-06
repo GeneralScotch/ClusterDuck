@@ -337,10 +337,9 @@ class DesignScreen(unittest.TestCase):
         self.assertEqual(self.app.design.path, os.path.abspath(picked))
 
     def test_every_example_loads(self):
-        designs = [os.path.join(folder, name) for folder in (jobs.EXAMPLES,
-                                                             os.path.join(jobs.EXAMPLES, "openrocket"))
-                   for name in sorted(os.listdir(folder)) if name.endswith(".ork")]
-        self.assertGreaterEqual(len(designs), 19)
+        designs = [os.path.join(jobs.EXAMPLES, name)
+                   for name in sorted(os.listdir(jobs.EXAMPLES)) if name.endswith(".ork")]
+        self.assertGreaterEqual(len(designs), 8)
         for path in designs:
             with self.subTest(design=os.path.basename(path)):
                 self.app.design.import_design(path)

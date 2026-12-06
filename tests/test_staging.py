@@ -21,7 +21,7 @@ from clusterduck.montecarlo import Settings, draw_inputs, nominal_ignition, run_
 from clusterduck.motors import load_library, resolve_motors  # noqa: E402
 from clusterduck.ork import load_rocket  # noqa: E402
 from clusterduck.report import write_report  # noqa: E402
-from clusterduck.vehicle import Vehicle  # noqa: E402
+from clusterduck.vehicle import FRONT_FACE_CD, Vehicle  # noqa: E402
 from clusterduck.weather import atmosphere  # noqa: E402
 from test_clusterduck import CURVE, QUIET  # noqa: E402
 
@@ -306,6 +306,29 @@ class Mass(unittest.TestCase):
         vehicle = two_stage()
         self.assertGreater(vehicle.stream_cda(1, 2), 0.0)
         self.assertGreater(vehicle.tumble_cda(1, 2), vehicle.stream_cda(1, 2))
+
+    def test_the_open_front_is_the_mouth_of_an_interstage_cone(self):
+        # an interstage cone narrowing to 20 mm leaves a smaller flat front than the open
+        # 33 mm tube: the drag of the front is taken at the fore end of the foremost segment
+        cone = """<transition>
+            <name>Interstage</name><finish>normal</finish>
+            <material type="bulk" density="1050.0">Polystyrene</material>
+            <length>0.04</length><thickness>0.0016</thickness><shape>conical</shape>
+            <foreradius>0.02</foreradius><aftradius>0.033</aftradius>
+          </transition>
+          <bodytube>
+            <name>Booster tube</name>"""
+        text = two_stage_text().replace("<bodytube>\n            <name>Booster tube</name>", cone, 1)
+        self.assertIn("Interstage", text)
+        path = os.path.join(_folder.name, "two_cone.ork")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        rocket = load_rocket(path)
+        coned = Vehicle(rocket, resolve_motors(rocket.slots, load_library([CURVE], []),
+                                               rocket.warnings))
+        open_tube = two_stage()
+        shrink = FRONT_FACE_CD * np.pi * (0.033**2 - 0.02**2)
+        self.assertLess(coned.stream_cda(1, 2), open_tube.stream_cda(1, 2) - 0.5 * shrink)
 
 
 class Flying(unittest.TestCase):

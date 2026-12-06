@@ -21,7 +21,7 @@ from clusterduck.montecarlo import Settings, nominal_ignition, run_study  # noqa
 from clusterduck.motors import load_library, resolve_motors  # noqa: E402
 from clusterduck.ork import load_rocket  # noqa: E402
 from clusterduck.report import write_report  # noqa: E402
-from clusterduck.vehicle import Vehicle  # noqa: E402
+from clusterduck.vehicle import FRONT_FACE_CD, Vehicle  # noqa: E402
 from test_clusterduck import CURVE, QUIET  # noqa: E402
 from test_staging import CONFIG, chute, mount  # noqa: E402
 
@@ -341,6 +341,29 @@ class Flying(unittest.TestCase):
         self.assertGreater(float(m["drop_distance_1"][0]), 5.0)
         self.assertTrue(np.isfinite(m["landing_distance"]).all())  # and so does the core
         self.assertGreater(float(m["drop_rate_1"][0]), 1.0)
+
+    def test_a_booster_with_a_nose_cone_has_no_flat_front(self):
+        flat = FRONT_FACE_CD * np.pi * 0.02**2 * 2  # what a flat front on both copies would add
+        self.assertLess(self.vehicle.stream_cda(1, 2), flat)
+
+    def test_an_unstable_booster_flies_nose_first_until_it_tips_past_60_degrees(self):
+        # the finless boosters are unstable alone: OpenRocket 26.11 flies them on until their
+        # smoothed angle of attack passes 60 degrees, a fraction of a second, then they tumble
+        self.assertLess(float(self.vehicle.stage_margin(1, 2, np.array([0.6]))[0]), 0.0)
+        m = self.metrics(descent=True, wind=4.0)
+        sep, tumble = float(m["sep_time_1"][0]), float(m["drop_tumble_time_1"][0])
+        self.assertGreater(tumble, sep + 0.02)
+        self.assertLess(tumble, sep + 1.0)
+
+    def test_the_stage_turns_as_its_normal_force_says(self):
+        full = np.ones((1, self.vehicle.n_motors))
+        _, x_cg, _, _ = self.vehicle.part_properties(1, 2, full)
+        force, x_cp, inertia = self.vehicle.part_pitch(1, 2, x_cg, full)
+        self.assertEqual(len(force), len(Vehicle.PITCH_SINES))
+        self.assertGreater(force[0], 0.0)
+        self.assertGreater(force[-1], force[0])  # the body cross-flow adds at large angles
+        self.assertLess(float(x_cp[0]), float(x_cg[0]))  # ahead of the CG: unstable
+        self.assertGreater(float(inertia[0]), 0.0)
 
     def test_copies_come_down_as_fast_whatever_their_number(self):
         pair = float(self.metrics(descent=True)["drop_rate_1"][0])
