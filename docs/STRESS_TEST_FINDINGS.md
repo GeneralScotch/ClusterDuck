@@ -7,15 +7,15 @@ Run on 2026-12-05 against the plan in [STRESS_TEST_PLAN.md](STRESS_TEST_PLAN.md)
 
 **Evidence:** a temporary local folder (not included in the repository), which a reboot or
 cleanup may remove. Each area's full write-up, with the commands and evidence paths, is copied to
-[tests/stress/findings/](tests/stress/findings).
+[tests/stress/findings/](../tests/stress/findings).
 
 | Area | Plan sections | Write-up |
 |---|---|---|
-| A | 1 Designs and motors, 5 Reports and files | [A_designs_reports.md](tests/stress/findings/A_designs_reports.md) |
-| B | 2 Monte Carlo limits, 3 Physics edge cases | [B_montecarlo_physics.md](tests/stress/findings/B_montecarlo_physics.md) |
-| C | 3a Flight regimes, J453x3 vs OpenRocket, 4a Recovery | [C_regimes_recovery.md](tests/stress/findings/C_regimes_recovery.md) |
-| D | 4 Weather | [D_weather.md](tests/stress/findings/D_weather.md) |
-| E | 6 Window | [E_gui.md](tests/stress/findings/E_gui.md) |
+| A | 1 Designs and motors, 5 Reports and files | [A_designs_reports.md](../tests/stress/findings/A_designs_reports.md) |
+| B | 2 Monte Carlo limits, 3 Physics edge cases | [B_montecarlo_physics.md](../tests/stress/findings/B_montecarlo_physics.md) |
+| C | 3a Flight regimes, J453x3 vs OpenRocket, 4a Recovery | [C_regimes_recovery.md](../tests/stress/findings/C_regimes_recovery.md) |
+| D | 4 Weather | [D_weather.md](../tests/stress/findings/D_weather.md) |
+| E | 6 Window | [E_gui.md](../tests/stress/findings/E_gui.md) |
 | G | 7 Performance | below |
 
 Nothing was fixed during the test. IDs (A1, C2, …) refer to the area write-ups.

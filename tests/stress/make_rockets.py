@@ -1,4 +1,4 @@
-"""Write the stress-test rockets of STRESS_TEST_PLAN.md (section 1a) as OpenRocket XML.
+"""Write the stress-test rockets of docs/STRESS_TEST_PLAN.md (section 1a) as OpenRocket XML.
 
     python tests/stress/make_rockets.py [name ...]
 

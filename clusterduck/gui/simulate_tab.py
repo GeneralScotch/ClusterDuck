@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import os
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from .. import helptext
 from ..files import free_folder
-from . import jobs
+from . import jobs, saved
+from .tooltip import attach
 from .weather_dialog import WeatherDialog
-from .widgets import MUTED, Note, px
+from .widgets import Note, ScrollFrame, Section, px
 
-COLUMNS = (("Monte Carlo", "Ignition"), ("Thrust curve", "Rocket overrides", "Recovery"),
-           ("Wind", "Launch"))
+# the settings most studies change, always in view; the rest fold away by group
+ESSENTIALS = (("runs", "seed", "ignition_sigma"), ("weather", "rail_length", "rail_angle"))
+COLUMNS = (("Monte Carlo", "Ignition", "Thrust curve", "Wind"),
+           ("Launch", "Rocket overrides", "Recovery"))
 
 
 class SimulateTab(ttk.Frame):
@@ -29,26 +34,54 @@ class SimulateTab(ttk.Frame):
         self.failures = []   # one BooleanVar per motor
         self._motor_names = []
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.sections = {}   # group name -> its folding Section
+        self._keys = {}      # group name -> the settings folded away in it
+        self._started = 0.0
+        self._spinning = False
 
-        columns = ttk.Frame(self)
-        columns.grid(row=0, column=0, sticky="ew")
+        self.page = ScrollFrame(self)
+        self.page.grid(row=0, column=0, sticky="nsew")
+        body = self.page.body
+        body.columnconfigure(0, weight=1)
+        essentials = ttk.LabelFrame(body, text="Essentials", padding=(8, 4, 8, 8))
+        essentials.grid(row=0, column=0, sticky="ew")
+        fields = {entry.key: entry for entry in jobs.FIELDS}
+        for i, keys in enumerate(ESSENTIALS):
+            essentials.columnconfigure(i, weight=1, uniform="essentials")
+            side = ttk.Frame(essentials)
+            side.grid(row=0, column=i, sticky="new", padx=(0 if i == 0 else 16, 0))
+            side.columnconfigure(2, weight=1)
+            for key in keys:
+                self._field(side, fields[key])
+
+        ttk.Label(body, text="More settings", style="Heading.TLabel").grid(row=1, column=0,
+                                                                          sticky="w", pady=(12, 4))
+        columns = ttk.Frame(body)
+        columns.grid(row=2, column=0, sticky="ew")
         groups = {}
         for i, names in enumerate(COLUMNS):
             columns.columnconfigure(i, weight=1, uniform="settings")
             column = ttk.Frame(columns)
             column.grid(row=0, column=i, sticky="new", padx=(0 if i == 0 else 8, 0))
             for name in names:
-                frame = ttk.LabelFrame(column, text=name, padding=(8, 4, 8, 8))
-                frame.pack(fill="x", pady=(0, 8))
-                frame.columnconfigure(2, weight=1)
-                groups[name] = frame
+                section = self.sections[name] = Section(
+                    column, name, on_help=lambda name=name: self.app.show_help("simulate", name))
+                section.pack(fill="x", pady=(0, 4))
+                section.body.columnconfigure(2, weight=1)
+                groups[name] = section.body
+                self._keys[name] = []
+        shown = {key for keys in ESSENTIALS for key in keys}
         for entry in jobs.FIELDS:
-            self._field(groups[entry.group], entry)
+            if entry.key not in shown:
+                self._field(groups[entry.group], entry)
+                self._keys[entry.group].append(entry.key)
         self._extras(groups)
 
+        # the run bar, always in view
+        ttk.Separator(self).grid(row=1, column=0, sticky="ew", pady=(4, 8))
         out = ttk.Frame(self)
-        out.grid(row=1, column=0, sticky="ew")
+        out.grid(row=2, column=0, sticky="ew")
         out.columnconfigure(1, weight=1)
         ttk.Label(out, text="Save the report in").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.out = tk.StringVar()
@@ -56,29 +89,58 @@ class SimulateTab(ttk.Frame):
         ttk.Button(out, text="Browse…", command=self.browse_out).grid(row=0, column=2, padx=(8, 0))
 
         actions = ttk.Frame(self)
-        actions.grid(row=2, column=0, sticky="ew", pady=8)
-        self.run_button = ttk.Button(actions, text="Run simulation", command=self.run)
+        actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.run_button = ttk.Button(actions, text="Run simulation", style="Accent.TButton",
+                                     command=self.run)
         self.run_button.pack(side="left")
         self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel,
                                         state="disabled")
         self.cancel_button.pack(side="left", padx=6)
-        self.progress = ttk.Progressbar(actions, mode="indeterminate", length=px(self, 220))
-        self.status = ttk.Label(actions, text="Import a design first", foreground=MUTED)
-        self.status.pack(side="left", padx=6)
         ttk.Button(actions, text="Reset settings", command=self.reset).pack(side="right")
+        ttk.Button(actions, text="Help", command=lambda: self.app.show_help("simulate")).pack(
+            side="right", padx=(0, 6))
+        self.log_button = ttk.Button(actions, command=lambda: self.show_log(not self.log_shown))
+        self.log_button.pack(side="right", padx=(0, 6))
+        self.progress = ttk.Progressbar(actions, length=px(self, 200))
+        self.status = ttk.Label(actions, text="Import a design first", style="Muted.TLabel")
+        self.status.pack(side="left", padx=6)
+        self.timing = ttk.Label(actions, style="Muted.TLabel")
+        self.timing.pack(side="left")
 
-        self.log = Note(self, height=5, monospace=True)
-        self.log.grid(row=3, column=0, sticky="nsew")
+        self.log = Note(self, height=8, monospace=True)
+        self.show_log(False)
         for key in ("weather", "wind") + jobs.WEATHER_KEYS:
             self.vars[key].trace_add("write", lambda *a: self.update_weather())
+        for variable in self.vars.values():
+            variable.trace_add("write", lambda *a: self.update_badges())
         self.update_hints()
         self.update_weather()
+        self.update_badges()
+        for key in ("no_saved_calibration", *jobs.OVERRIDES):
+            self.vars[key].trace_add("write", lambda *a: self.app.state_changed())
+
+    def show_log(self, shown):
+        self.log_shown = shown
+        if shown:
+            self.log.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        else:
+            self.log.grid_remove()
+        self.log_button.configure(text="Hide log" if shown else "Show log")
+
+    def update_badges(self):
+        """Say on each folded heading how many of its settings differ from the usual ones."""
+        for name, section in self.sections.items():
+            changed = sum(self.vars[key].get() != self.defaults[key] for key in self._keys[name])
+            if name == "Ignition":
+                changed += sum(bool(variable.get()) for variable in self.failures)
+            section.set_badge(f"{changed} changed" if changed else "")
 
     # --- building the form -------------------------------------------------
 
     def _field(self, frame, entry):
         row = frame.grid_size()[1]
-        ttk.Label(frame, text=entry.label).grid(row=row, column=0, sticky="w", pady=1)
+        label = ttk.Label(frame, text=entry.label)
+        label.grid(row=row, column=0, sticky="w", pady=1)
         variable = tk.StringVar(value=self.defaults[entry.key])
         if entry.kind == "choice":
             widget = ttk.Combobox(frame, textvariable=variable, values=jobs.CHOICES[entry.key],
@@ -90,28 +152,29 @@ class SimulateTab(ttk.Frame):
             widget.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=1)
         self.vars[entry.key] = variable
         self.boxes[entry.key] = widget
+        attach(helptext.SETTINGS.get(entry.key, ""), label, widget)
         if entry.key == "weather":
-            ttk.Style(self).configure("Inline.TButton", padding=(4, 0))
             self.weather_button = ttk.Button(frame, text="Set up…", style="Inline.TButton",
                                              command=self.set_up_weather)
             self.weather_button.grid(row=row, column=2, sticky="w", padx=(6, 0), pady=1)
-            self.weather_note = ttk.Label(frame, foreground=MUTED, justify="left",
+            self.weather_note = ttk.Label(frame, style="Muted.TLabel", justify="left",
                                           wraplength=px(self, 300))
             self.weather_note.grid(row=row + 1, column=0, columnspan=3, sticky="w", pady=(0, 2))
         if entry.key == "seed":
-            ttk.Style(self).configure("Inline.TButton", padding=(4, 0))
             self.seed_button = ttk.Button(frame, text="Randomise", style="Inline.TButton",
                                           command=self.randomise_seed)
             self.seed_button.grid(row=row, column=2, sticky="w", padx=(6, 0), pady=1)
         if self.defaults[entry.key] == "":
-            hint = ttk.Label(frame, foreground=MUTED)
+            hint = ttk.Label(frame, style="Muted.TLabel")
             hint.grid(row=row, column=2, sticky="w", padx=(6, 0))
             self.hints[entry.key] = hint
             variable.trace_add("write", lambda *a: self.update_hints())
 
     def _check(self, frame, key, text, **grid):
         variable = tk.BooleanVar(value=self.defaults[key])
-        ttk.Checkbutton(frame, text=text, variable=variable).grid(sticky="w", **grid)
+        box = ttk.Checkbutton(frame, text=text, variable=variable)
+        box.grid(sticky="w", **grid)
+        attach(helptext.SETTINGS.get(key, ""), box)
         self.vars[key] = variable
 
     def _extras(self, groups):
@@ -125,13 +188,17 @@ class SimulateTab(ttk.Frame):
                     columnspan=3)
         self._check(frame, "sweep", "Sweep ignition scatter (ms)", row=row + 1, column=0)
         levels = tk.StringVar(value=self.defaults["sweep_levels"])
-        ttk.Entry(frame, textvariable=levels, width=14).grid(row=row + 1, column=1, columnspan=2,
-                                                             sticky="ew", padx=(8, 0))
+        sweep_box = ttk.Entry(frame, textvariable=levels, width=14)
+        sweep_box.grid(row=row + 1, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        attach(helptext.SETTINGS["sweep_levels"], sweep_box)
         self.vars["sweep_levels"] = levels
+        self._keys["Monte Carlo"] += ["breakdown", "sweep", "sweep_levels"]
 
         frame = groups["Ignition"]
         row = frame.grid_size()[1]
-        ttk.Label(frame, text="Motors forced to fail").grid(row=row, column=0, sticky="nw", pady=1)
+        fail_label = ttk.Label(frame, text="Motors forced to fail")
+        fail_label.grid(row=row, column=0, sticky="nw", pady=1)
+        attach(helptext.SETTINGS["fail_motor"], fail_label)
         self.failure_box = ttk.Frame(frame)
         self.failure_box.grid(row=row, column=1, columnspan=2, sticky="w", padx=(8, 0))
         self._show_failures([])
@@ -139,10 +206,12 @@ class SimulateTab(ttk.Frame):
         frame = groups["Rocket overrides"]
         self._check(frame, "no_saved_calibration", "Ignore mass and CG saved by OpenRocket",
                     row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Rocket overrides"].append("no_saved_calibration")
 
         frame = groups["Recovery"]
         self._check(frame, "descent", "Fly the descent under the design's parachutes",
                     row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Recovery"].append("descent")
 
     def _show_failures(self, names):
         if names == self._motor_names and self.failure_box.winfo_children():
@@ -152,10 +221,11 @@ class SimulateTab(ttk.Frame):
             child.destroy()
         self.failures = []
         if not names:
-            ttk.Label(self.failure_box, text="(no design)", foreground=MUTED).grid()
+            ttk.Label(self.failure_box, text="(no design)", style="Muted.TLabel").grid()
         for i, name in enumerate(names):
             variable = tk.BooleanVar()
-            ttk.Checkbutton(self.failure_box, text=f"{i + 1} {name}", variable=variable).grid(
+            ttk.Checkbutton(self.failure_box, text=f"{i + 1} {name}", variable=variable,
+                            command=self.update_badges).grid(
                 row=i // 2, column=i % 2, sticky="w", padx=(0, 8))
             self.failures.append(variable)
 
@@ -166,6 +236,16 @@ class SimulateTab(ttk.Frame):
         form["fail_motor"] = [i + 1 for i, v in enumerate(self.failures) if v.get()]
         return form
 
+    def apply(self, settings):
+        """Show saved settings. Returns notes on any that could not be used."""
+        form, notes = saved.apply_settings(settings, self.defaults, len(self.failures))
+        for key, variable in self.vars.items():
+            variable.set(form[key])
+        for i, variable in enumerate(self.failures):
+            variable.set(i + 1 in form["fail_motor"])
+        self.update_badges()
+        return notes
+
     def randomise_seed(self):
         self.vars["seed"].set(jobs.random_seed(self.vars["seed"].get()))
 
@@ -174,11 +254,13 @@ class SimulateTab(ttk.Frame):
             variable.set(self.defaults[key])
         for variable in self.failures:
             variable.set(False)
+        self.update_badges()
 
     def design_changed(self):
         design = self.app.design
         vehicle = design.vehicle
         self._show_failures([c.designation for c in vehicle.curves] if vehicle else [])
+        self.update_badges()
         if design.path != self._design:
             self._design = design.path
             self.suggest_folder()
@@ -267,6 +349,9 @@ class SimulateTab(ttk.Frame):
             arguments = jobs.run_arguments(design.path, design.motor_paths, self.app.form(), folder)
             jobs.parse_options(arguments)
         except ValueError as exc:
+            for section in self.sections.values():  # the mistake may be folded away
+                if section.badge:
+                    section.set_open(True)
             messagebox.showerror("Check the settings", str(exc), parent=self)
             return
         if os.path.exists(os.path.join(folder, "report.html")) and not messagebox.askyesno(
@@ -282,28 +367,53 @@ class SimulateTab(ttk.Frame):
         self.run_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.status.configure(text="Starting…")
+        self._started = time.monotonic()
         self.progress.pack(side="left", padx=6, before=self.status)  # shown only while running
-        self.progress.start(15)
+        self._busy()
+        self.app.state_changed()
         self._poll()
+
+    def _busy(self):
+        """Something is happening that cannot be counted."""
+        if not self._spinning:
+            self.progress.configure(mode="indeterminate", value=0)
+            self.progress.start(15)
+            self._spinning = True
+
+    def _counted(self, done, total):
+        self.progress.stop()
+        self._spinning = False
+        self.progress.configure(mode="determinate", maximum=total, value=done)
+
+    def follow(self, line):
+        """Move the status and progress bar on for a line the run printed."""
+        text = line.strip()
+        found = jobs.run_progress(text)
+        if found:
+            done, total = found
+            self._counted(done, total)
+            left = jobs.time_left(done, total, time.monotonic() - self._started)
+            self.status.configure(text=f"{text}, {left}" if left else text)
+        elif text.startswith("Downloading weather"):
+            self._busy()
+            self.status.configure(text="Downloading weather…")
+        elif text.startswith("Extra study:"):
+            self._busy()
+            self.status.configure(text=text)
+        elif text.startswith("Drawing charts"):
+            self._busy()
+            self.status.configure(text="Drawing charts…")
 
     def _poll(self):
         if self.job is None:
             return
         lines, code = self.job.poll()
         for line in lines:
-            if not line.strip():
-                continue
-            self.log.add(line)
-            text = line.strip()
-            if text.startswith("Downloading weather"):
-                self.status.configure(text="Downloading weather…")
-            elif text.startswith("Simulating:"):
-                self.status.configure(text=text)
-            elif text.startswith("Extra study:"):
-                self.status.configure(text=text)
-            elif text.startswith("Drawing charts"):
-                self.status.configure(text="Drawing charts…")
+            if line.strip():
+                self.log.add(line)
+                self.follow(line)
         if code is None:
+            self.timing.configure(text=f"({time.monotonic() - self._started:.0f} s so far)")
             self.after(150, self._poll)
         else:
             self._finished(code)
@@ -311,9 +421,12 @@ class SimulateTab(ttk.Frame):
     def _finished(self, code):
         job, self.job = self.job, None
         self.progress.stop()
+        self._spinning = False
         self.progress.pack_forget()
+        self.timing.configure(text="")
         self.run_button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
+        self.app.state_changed()
         if job.cancelled:
             self.status.configure(text="Cancelled")
         elif code == 0 and job.report:
@@ -322,6 +435,7 @@ class SimulateTab(ttk.Frame):
             self.app.show_report(job.report)
         else:
             self.status.configure(text="The run failed")
+            self.show_log(True)
             written = [t for t in self.log.get().splitlines() if t.strip()]
             errors = [t for t in written if "error" in t.lower()]
             message = (errors or written or [f"exit code {code}"])[-1]

@@ -54,12 +54,18 @@ class Face:
     y: np.ndarray
     z: np.ndarray
     motor_radius: np.ndarray
+    bodies: np.ndarray = None  # rows of y, z, radius of each booster or pod seen from behind
 
     @classmethod
     def of(cls, vehicle):
+        beside = {}
+        for seg in vehicle.rocket.segments:
+            if seg.chain:
+                beside[seg.chain] = (seg.y, seg.z, seg.aft_radius)
         return cls(float(vehicle.rocket.base_radius or vehicle.diameter / 2), float(vehicle.diameter),
                    np.asarray(vehicle.y, dtype=float), np.asarray(vehicle.z, dtype=float),
-                   np.asarray(vehicle.motor_radius, dtype=float))
+                   np.asarray(vehicle.motor_radius, dtype=float),
+                   np.array(list(beside.values()), dtype=float).reshape(-1, 3))
 
     @property
     def n_motors(self):
@@ -181,7 +187,8 @@ class ChartData:
                         keys = {"bands": BANDED, "centres": CENTRES}.get(name, TRACES)
                         values[name] = {key: stored[f"{name}.{key}"] for key in keys}
                     elif name == "face":
-                        face = {f.name: stored[f"face.{f.name}"] for f in fields(Face)}
+                        face = {f.name: stored[f"face.{f.name}"] for f in fields(Face)
+                                if f"face.{f.name}" in stored}  # older reports have no bodies
                         face.update({k: float(face[k]) for k in ("radius", "diameter")})
                         values[name] = Face(**face)
                     elif name in ("worst_number",):

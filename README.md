@@ -21,23 +21,33 @@ python -m pip install -r requirements.txt
 Double-click **`ClusterDuck.pyw`** (or run `python -m clusterduck` with nothing
 after it).
 
-1. **Design:** *Browse…* to a `.ork` file, or *Find on this computer…* to search
-   your folders for designs. Check the mass, CG, CP, motor positions and drawing,
-   and which thrust curve each motor got. OpenRocket's motors are built in; add a
-   folder only for curves of your own.
-2. **Simulate:** change any setting (a blank box means the value shown beside it)
-   and press *Run simulation*. *Weather model* picks how the wind and air are
-   described, and *Set up…* beside it opens the Weather window, which shows only
-   the settings the chosen model and source use and says what the next run will
-   fly (see [Weather](#weather)). *Randomise* picks a new random seed, so the next study
-   draws a different set of flights; the report records the seed used. Each run is
-   saved in its own folder under `results`; replacing an existing report asks
-   first.
-3. **Reports:** every report under `results` is listed. Look at the headline
-   results, charts, rocket data, worst runs and per-run data, or open it in your
-   browser. The *Chart display* menu above a chart (and at the top of the report
-   in your browser) can thin a chart out, down to the median alone. *Open report
-   file…* and *Add folder…* reach reports kept elsewhere.
+The strip above the tabs shows the loaded design, its motor count and static
+margin at liftoff (flagged below 1 calibre), and has a *Run simulation* button.
+The *File* menu opens designs, including recent ones. *Dark mode* (the box in the
+strip, or the *View* menu) switches to dark greys and is remembered; charts and
+the rocket drawing stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run,
+Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1, 2 and
+3 for the tabs, F1 for help.
+
+The *File* menu also saves your work, in the `simulations` folder by default:
+
+- *Save settings…* / *Load settings…* keep only the Simulate tab (a `.cdconfig`
+  file), to reuse with any design. Loading leaves the design as it is.
+- *Save simulation…* / *Load simulation…* keep the settings together with a copy
+  of the design, its motor configuration, your own `.eng` / `.rse` thrust curves
+  and any weather file (a `.cdsim` file). Loading unpacks the copies into
+  `simulations/opened/` and opens the design from there, so a simulation file can
+  be moved to another computer.
+
+The window has three tabs: **Design** (open a `.ork` file and check its mass, balance
+and thrust curves), **Simulate** (the settings and the *Run simulation* button) and
+**Reports** (every report under `results`).
+
+**Help is built in.** Press **F1** for the page about the tab you are on, or open
+the *Help* menu: getting started, every setting, the weather models, how to read the
+charts, troubleshooting and a glossary. Hover over a setting for a line about it,
+and use the **?** beside each group of settings or in the Weather window. This
+README covers the setup, the command line and the method.
 
 ## Command line
 
@@ -60,6 +70,23 @@ Check what was read from the file, and which curves were chosen, before simulati
 ```powershell
 python -m clusterduck myrocket.ork --info
 ```
+
+## Example designs
+
+*Open example…* (the Design tab or the *File* menu) opens a file picker in the
+`examples` folder. It holds:
+
+- `demo_cluster.ork` (3 x D12) and `mixed38_cluster.ork` (three different 38 mm motors).
+- Six complete designs with recovery, each set up to show one feature:
+  `starter_G80T` (single motor), `cluster_4xH128W`, `cluster_7xG80T`,
+  `airstart_I284W_2xH128W` (outboard motors lit at the centre motor's burnout),
+  `two_stage_I435T_I284W` and `dual_deploy_K1100T` (drogue at apogee, main at
+  250 m). `python tools/make_examples.py` rewrites them.
+- `openrocket/`: the example designs that come with OpenRocket 26.11 beta,
+  re-saved by OpenRocket with fresh simulations (see `openrocket/SOURCE.md` for
+  what was changed). The pods, tube-fin and simulation-scripting examples are left
+  out because ClusterDuck cannot fly them.
+- `stress/`: the stress-test rockets, some of them unstable on purpose.
 
 ## Thrust curves
 
@@ -187,6 +214,10 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--delay-sigma` / `--delay-units` | ejection delay scatter, in `s` or `pct` of each motor's rated delay | 0, s |
 | `--delay-dist` | `normal`, `uniform` (within +/- the scatter), `lognormal` | normal |
 | `--charge-fail PCT` | chance each motor's ejection charge does not fire | 0 % |
+| `--airstart-sigma MS` | scatter of the delay before a motor that waits for the stage below lights (see [Staging](#staging-and-air-starts)) | as `--ignition-sigma` |
+| `--airstart-fail PCT` | chance such a motor does not light | as `--fail-prob` |
+| `--airstart-max-tilt DEG` | such a motor is not lit if the rocket is tilted more than this from vertical | 0 (no limit) |
+| `--separation-sigma MS` | scatter of the delay before a stage separates | 0 |
 | `--weather` | weather model (see [Weather](#weather)) | auto |
 | `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | speed from the .ork, else 2 m/s; from the west |
 | `--rail-length`, `--rail-angle` | launch rail | from the .ork, else 1 m vertical |
@@ -211,6 +242,10 @@ Advanced weather adds `weather.json`, and an ensemble a `weather_member` column.
   rate, airspeed, altitude and centre of pressure, as bands over all runs.
 * **Spread and causes:** histograms, rank correlations, a comparison of ignition
   scatter alone against thrust noise alone, and an optional ignition sweep.
+* **Staging:** for a multi-stage design or one with side boosters, when and where
+  each stage or set of boosters separates, the tilt and speed when an air-started
+  motor is due, how many runs it failed to light or was held off, and where each
+  one that separated landed.
 
 **Chart display.** Charts are saved in each form the menu offers:
 
@@ -277,6 +312,117 @@ from apogee to the main, 6.33 against 6.39 m/s under the main, and the main
 opens at 20.8 m/s in both.
 
 The extra studies (sources of scatter, ignition sweep) stop at apogee.
+A stage that has separated is flown on its own under its own devices: see
+[Staging and air-starts](#staging-and-air-starts).
+
+## Staging and air-starts
+
+ClusterDuck reads the stages of an `.ork` design, from the top (the sustainer is
+stage 1), with each one's separation event and delay, and flies the separation.
+Everything that follows is a copy of OpenRocket's meaning of the settings, read
+from its source. Side boosters and pods are described under
+[Pods and side boosters](#pods-and-side-boosters).
+
+**What lights a motor.** A motor on the pad lights at its ignition delay, with the
+ignition scatter. A motor in another stage waits for its event, and lights its
+ignition delay after it:
+
+* *Automatic:* for the stage that stands on the pad, the pad; for any other stage,
+  the ejection charge of the stage below.
+* *Burnout:* the burnout of the stage below. For a motor in the stage on the pad
+  it is the burnout of that stage's pad motors.
+* *Never:* the motor is not lit.
+
+A stage's burnout is when its last lit motor finishes, and its ejection charge is
+the first charge to fire, each in that run's own time: a longer burn below is a
+later air-start. If the motors a stage waits for never light, or the charge never
+fires, it does not light either, and nothing that waited for it does. The delay
+before such a motor lights has its own scatter (`--airstart-sigma`) and chance of
+failing (`--airstart-fail`); left out, they are the pad's, so a single-stage study
+does not change. `--airstart-max-tilt` leaves a motor unlit if the rocket is tilted
+more than that from vertical when it is due, as a flight computer with a tilt
+lockout would. The report counts motors that did not light and motors that were held
+off apart.
+
+**Separation.** A stage leaves at one of OpenRocket's events (launch, its own or the
+upper stage's ignition, burnout, ejection charge, apogee, or an altitude on the way
+up or down) plus its delay, with its own scatter (`--separation-sigma`). The rocket
+that is left flies on from its own centre of gravity, with the velocity that point
+had, and with the mass, drag and stability of the stages that remain.
+
+**The stage that leaves** is flown as a point mass, only when the descent is flown
+(the design has a parachute or streamer): nose first with the drag it has on its
+own until its apogee, then tumbling, or tumbling at once if it is not stable alone,
+unless its parachute or streamer opens at one of its own events. The drag while
+tumbling is an estimate. Its landing is added to the landing map, and the descent
+rate of each device is that of the body it is on.
+
+Where OpenRocket leaves room, these are the choices made:
+
+* A stage's burnout is its last lit motor, and its charge the earliest one.
+* Settings that wait for "burnout" in the stage on the pad follow each run's
+  actual burnout. Ignition scatter in the report counts pad motors only.
+* A stage that is switched off in the chosen motor configuration is left out, with any
+  stage hanging from it, and a warning says so.
+* A separation event ClusterDuck does not fly is read as never separating, with a warning.
+* A stage that separates before its motors burn out stops thrusting.
+
+Against the flights saved in the two-stage and three-stage example designs that come
+with OpenRocket, the sustainer's apogee is within 1 to 2.5 % of OpenRocket's, and the
+two-stage booster's apogee, landing time and descent rate within about 2 %. The
+three-stage boosters land within 3 to 10 % of OpenRocket's landing times. On the
+smaller example designs, ClusterDuck's apogee is 6 to 10 % above OpenRocket's even
+without staging. Most of that is the deliberate lower base drag under thrust (see
+[Limits](#limits)): with it left out, the booster example below is within 1 %.
+Staging has not been compared with real flights.
+
+## Pods and side boosters
+
+A set of side boosters (`parallelstage`) or pods (`podset`) in an `.ork` design is
+read with its number of copies, how far out and at what angle each one sits
+(OpenRocket's relative, surface, free and coaxial radius methods, and its angle
+offset), and the motors, fins and parachutes on each. Every copy is a body of its
+own, with its own nose, tubes, fins, motor and devices, so the mass, the thrust and
+the drag count all of them, and each motor pushes where its booster is. A booster
+that lights late, or not at all, gives off-axis thrust like any other cluster motor,
+and `--ignition-sigma` and `--fail-prob` act on every motor separately.
+
+* **Side boosters** are numbered as OpenRocket numbers stages: a set comes right after
+  the stage it is on, before the next stage in line. They light on the pad ("automatic"
+  is the pad for a booster) at their ignition event and delay, with the pad's scatter
+  and chance of failing; a booster that waits for an event follows the air-start
+  options above. A set leaves at its separation event plus delay (`--separation-sigma`
+  scatters it), the rocket left behind flies on from its own centre of gravity, and
+  the set lands on the landing map. As in OpenRocket, separating a stage lets go of
+  every stage numbered after it, so a booster set numbered before a stage in line
+  below it brings a warning. A core that waits for an ejection charge or burnout
+  waits for the first of the stages that hang from it.
+* **Pods** stay on their stage for the whole flight; their motors light on the pad or
+  at their own event.
+* The copies of a set leave and land as one body, each under its own parachute, so
+  two boosters come down as fast as one.
+
+The aerodynamics of the copies are OpenRocket's: each body's normal force is added
+with the centre of pressure on the axis, and friction, pressure and base drag are
+counted once per copy. There is no interference between bodies and no sideways
+shift of the centre of pressure. A body that has no nose cone gets the drag of a
+flat face.
+
+Against OpenRocket 26.11's saved flights of its two examples, with no wind:
+
+| | ClusterDuck | OpenRocket |
+|---|---|---|
+| Side boosters, apogee (lower base drag left out) | 1127 m | 1118 m |
+| Side boosters, landing time (lower base drag left out) | 225 s | 224 s |
+| Side boosters, apogee, as ClusterDuck runs by default | 1176 m | 1118 m |
+| Powered pods, apogee | 90.2 m | 90.8 m |
+| Powered pods, landing time | 10.4 s | 10.4 s |
+
+The boosters separate at the same moment (2.44 s), the boosters' own apogee is 333.1
+against 333.8 m, and the booster example's skin friction and base drag coefficients
+agree with OpenRocket's to 0.1 %. The pods' normal force slope is 11 % below
+OpenRocket's, for a reason not yet found. Neither example has been compared with a
+real flight.
 
 ## How it works
 
@@ -292,6 +438,13 @@ The extra studies (sources of scatter, ignition sweep) stop at apogee.
   Mach 0.5 to 2 the fin centre of pressure moves aft, and from Mach 0.8 drag
   gains the transonic rise, with nose shapes based on NASA TR R-100 measurements.
   Below Mach 0.5 results are the same as with subsonic methods.
+* **Fin-body interference** follows NACA Report 1307, as OpenRocket 26.11 applies
+  it, for trapezoidal fins on a straight body tube (unless the trailing edge
+  sweeps back, or the taper is under 0.5 with the leading edge less than half
+  swept): the lift the fins carry onto the body, and where it acts, depend on
+  speed and on how much body lies behind the fins. Other fins, and all fins past
+  10 to 20 degrees angle of attack, use the classical Barrowman factor (1 + r/(r+s)).
+  Roll forcing and damping keep the classical factor.
 * **Launch rail:** until the aft-most launch lug or rail button clears the top,
   the rocket's attitude is locked to the rail. It cannot rotate or weathercock,
   so thrust and wind loads are carried by the rail. Angle of attack, margin,
@@ -314,15 +467,18 @@ your field. Multilayer follows methods read from OpenRocket's source, but has no
 yet been compared with an OpenRocket multi-level simulation. The ensembles are
 ECMWF's and NOAA's because Open-Meteo gives no upper winds for the Met Office's.
 
-Two differences from OpenRocket 26.11 beta are deliberate, found by comparing
-one three-motor design up to Mach 1.15. It gives the fins more lift from their
-interaction with the body, so its centre of pressure lies further aft (by 0.4 to
-0.6 calibres on that design); ClusterDuck keeps the classical Barrowman factor,
-which shows less stability. ClusterDuck also lowers base drag while motors burn,
-so its drag under thrust is lower.
+Compared with OpenRocket 26.11 beta's saved flights of a three-motor design (to
+Mach 1.15) and a single-motor dual-deploy design (to Mach 1.72), the normal force
+agrees within 0.2 % and the centre of pressure within 0.01 calibres. Fins that
+NACA 1307 does not cover use the classical factor, which shows less stability
+than OpenRocket gives them below Mach 1.5. One difference is deliberate:
+ClusterDuck lowers base drag while motors burn, so its drag under thrust is lower.
 
-No staging (multi-stage designs fly as one body, and every recovery device acts
-on that one body), pods or side boosters. Under a canopy the rocket's own drag
+A separated stage or set of boosters is a point mass, with an estimated drag when it
+tumbles, and is flown only when the descent is. The copies in a set of boosters
+cannot part from one another or come down differently. The air between pods and
+boosters is not modelled: no interference, no extra drag from their wakes. Under a
+canopy the rocket's own drag
 and canopy opening time are left out, as in OpenRocket's landing model; unlike
 OpenRocket, the Coriolis force is left out too. Mass and CG are estimated from the components unless the
 file holds an up-to-date saved simulation or you give `--dry-mass`/`--dry-cg`.
@@ -336,7 +492,7 @@ results. See the [safety notice](#safety).
   safety review or flight testing.
 * Its results have been checked against OpenRocket, not against real flight
   data, and some known issues are still open: see
-  [STRESS_TEST_FINDINGS.md](STRESS_TEST_FINDINGS.md).
+  [docs/STRESS_TEST_FINDINGS.md](docs/STRESS_TEST_FINDINGS.md).
 * You are responsible for every flight decision. Follow your national rules and
   safety codes (in the UK, the UKRA Safety Code and the CAA's rules; in the US,
   the NAR or Tripoli safety codes) and your range safety officer.
@@ -345,6 +501,22 @@ results. See the [safety notice](#safety).
 
 The same notice heads every report, is printed by every command-line run, and is
 shown once when the window is first opened.
+
+## Folders
+
+| Folder | What is in it |
+| --- | --- |
+| `clusterduck/` | The program: simulation, report, command line, and the window in `gui/` |
+| `clusterduck/help/` | The help pages shown with F1 |
+| `examples/` | Example designs; `examples/openrocket/` holds OpenRocket's own examples and `examples/stress/` the stress-test rockets |
+| `motors/` | OpenRocket's motor database |
+| `assets/` | Logo and icon |
+| `tests/` | Unit tests; `tests/stress/` holds the stress-test scripts and write-ups |
+| `tools/` | Helper scripts, such as the one that rewrites the example designs |
+| `docs/` | Stress-test plan and findings, and update notes |
+
+`results/` (reports) and `simulations/` (saved settings) are made as you use
+ClusterDuck and are not kept in git.
 
 ## Tests
 
@@ -356,4 +528,5 @@ python -m unittest discover tests
 
 MIT; see [LICENSE](LICENSE). The aerial images in `clusterduck/sites/` are not
 covered: they belong to their sources, credited in the JSON file beside each
-image.
+image. Nor are the designs in `examples/openrocket/`, which come from OpenRocket
+and are under the GNU GPL v3.0 (see `examples/openrocket/SOURCE.md`).

@@ -1,0 +1,37 @@
+# Troubleshooting
+
+## The window will not open a design
+
+A note under the buttons on the Design tab says what was wrong. A file that is not a `.ork` design, or is damaged, cannot be read. Try opening it in OpenRocket and saving it again.
+
+## A motor has a rough or guessed curve
+
+The Design tab's motor table and warnings say which curve each motor got. If nothing fits, add a `.eng` or `.rse` file for that motor: see [Thrust curves](help:curves).
+
+## The static margin is flagged
+
+A margin below 1 calibre means the rocket may be marginally stable. Compare the mass, CG and CP with OpenRocket. If the mass or CG are wrong, give your measured values under *Rocket overrides*.
+
+## "The run failed"
+
+*Show log* on the Simulate tab shows what the run printed. The last line is shown in the error box. Common causes:
+
+- A setting is not a number, or is outside its range. The box tells you which, and opens the folded group.
+- The weather download failed. Check your internet connection, or choose another source.
+- The design is at OpenRocket's default Florida site and an advanced weather source needs a real one.
+
+## The weather summary shows a warning
+
+The Weather window shows mistakes in red as you leave each box, and *OK* will not close it until they are fixed.
+
+## The results look odd
+
+Try the nominal run (run 0 in `runs.csv`) against OpenRocket. A large difference points to the mass, CG, a motor curve or the weather. See [Limits and safety](help:limits).
+
+## A run takes too long
+
+Reduce *Number of runs*, untick *Compare the sources of scatter* and *Sweep ignition scatter*, or untick *Fly the descent*.
+
+## A shortcut does nothing
+
+Shortcuts wait while a dialog is open. Close it first.

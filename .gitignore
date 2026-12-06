@@ -14,3 +14,6 @@ venv/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Saved settings and simulations
+simulations/

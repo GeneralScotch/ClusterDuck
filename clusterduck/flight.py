@@ -15,6 +15,34 @@ from .vehicle import fin_stall
 
 G0 = 9.80665
 
+PAD, BELOW_EJECTION, BELOW_BURNOUT, OWN_BURNOUT, NEVER = range(5)
+DYNAMIC_SEPARATION = ("altitudeascending", "apogee", "altitudedescending")
+
+
+def ignition_plan(vehicle):
+    """What each motor waits for: the pad, the first ejection charge of the stage below, that
+    stage's burnout, the burnout of the motors lit on the pad in its own stage, or nothing.
+
+    OpenRocket's "automatic" is the pad for a stage that stands on it (the lowest stage in line,
+    and every booster) and the ejection charge of a stage that hangs from it for every other."""
+    kind = np.zeros(vehicle.n_motors, int)
+    delay = np.zeros(vehicle.n_motors)
+    for i, slot in enumerate(vehicle.rocket.slots):
+        below = not vehicle.stage_launch[slot.stage]
+        event = slot.ignition_event
+        if event == "never":
+            kind[i] = NEVER
+        elif event == "automatic" or event == "":
+            kind[i] = BELOW_EJECTION if below else PAD
+        elif event == "ejectioncharge":
+            kind[i] = BELOW_EJECTION if below else OWN_BURNOUT
+        elif event == "burnout":
+            kind[i] = BELOW_BURNOUT if below else OWN_BURNOUT
+        else:
+            kind[i] = PAD
+        delay[i] = slot.ignition_delay if kind[i] != NEVER else 0.0
+    return kind, delay
+
 STATUS = {0: "timed out", 1: "apogee", 2: "arced over under thrust",
           3: "hit the ground", 4: "never left the rail"}
 # how a run that flies on past apogee ends
@@ -83,18 +111,39 @@ class Batch:
         self.travel = (settings.rail_travel if settings.rail_travel is not None
                        else vehicle.guided_travel(settings.rail_length))
 
+        # Staging: `level` is how many stages of the top of the rocket each run still flies.
+        self.stacks = vehicle.stacks
+        self.stages = vehicle.n_stages
+        self.level = np.full(self.B, self.stages)
+        self.chained = (np.asarray(inputs.chained) if inputs.chained is not None
+                        else np.zeros(vehicle.n_motors, bool))
+        self.checked = np.zeros((self.B, vehicle.n_motors), bool)
+        self.inhibited = np.zeros((self.B, vehicle.n_motors), bool)
+        self.kind = ignition_plan(vehicle)[0]
+        self.sep_due = np.full((self.B, self.stages), np.inf)
+        if inputs.separation is not None:
+            self.sep_due = np.where(np.isfinite(inputs.separation[self.ids]),
+                                    inputs.separation[self.ids], np.inf)
+        self.sep_event = [None] + [st.separation for st in vehicle.rocket.stages[1:]]
+        self.sep_delay = [0.0] + [st.separation_delay for st in vehicle.rocket.stages[1:]]
+        self.sep_height = [0.0] + [st.separation_altitude for st in vehicle.rocket.stages[1:]]
+        self.sep_done = np.zeros((self.B, self.stages), bool)
+
         self.lit = inputs.lit[self.ids]
         self.ignition = np.where(self.lit, inputs.ignition[self.ids], np.inf)
         ends = np.where(self.lit, inputs.ignition[self.ids]
                         + vehicle.burn_time * inputs.burn_scale[self.ids], 0.0)
+        self.ends = ends
+        self.ign_times = np.where(self.lit, inputs.ignition[self.ids], 0.0)
         self.burn_end = ends.max(axis=1)
-        self.last_ignition = np.where(self.lit, inputs.ignition[self.ids], 0.0).max(axis=1)
+        self.last_ignition = self.ign_times.max(axis=1)
 
         # Recovery, following OpenRocket's event engine: a motor's ejection charge fires its
         # delay after that motor burns out; a device deploys max(1 ms, its delay) after its event.
         self.descent = bool(settings.descent)
         self.devices = list(vehicle.rocket.recovery) if self.descent else []
         D = len(self.devices)
+        self.dev_stage = np.array([d.stage for d in self.devices], dtype=int)
         self.cda = np.array([d.cda for d in self.devices])
         self.deploy_delay = np.array([max(0.001, d.deploy_delay) for d in self.devices])
         self.falling = np.zeros(self.B, bool)  # under a canopy: flown as a point mass
@@ -103,13 +152,27 @@ class Batch:
         delays = (inputs.eject_delay[self.ids] if inputs.eject_delay is not None
                   else np.full((self.B, vehicle.n_motors), np.nan))
         charge = np.where(self.lit & np.isfinite(delays), ends + np.nan_to_num(delays), np.inf)
-        self.eject_time = charge.min(axis=1)
-        self.eject_motor = np.where(np.isfinite(self.eject_time), charge.argmin(axis=1) + 1, 0)
+        # a charge fires a stage's devices; the report is about the top stage's
+        self.charge_stage = np.full((self.B, self.stages), np.inf)
+        for s in range(self.stages):
+            mine = vehicle.motor_stage == s
+            if mine.any():
+                self.charge_stage[:, s] = charge[:, mine].min(axis=1)
+        top = np.flatnonzero(vehicle.motor_stage == 0)
+        if len(top):
+            self.eject_time = charge[:, top].min(axis=1)
+            self.eject_motor = np.where(np.isfinite(self.eject_time),
+                                        top[charge[:, top].argmin(axis=1)] + 1, 0)
+        else:
+            self.eject_time = np.full(self.B, np.inf)
+            self.eject_motor = np.zeros(self.B, int)
         for j, device in enumerate(self.devices):
             if device.deploy_event == "ejection":
-                self.deploy_due[:, j] = self.eject_time + self.deploy_delay[j]
+                self.deploy_due[:, j] = self.charge_stage[:, self.dev_stage[j]] + self.deploy_delay[j]
             elif device.deploy_event == "launch":
                 self.deploy_due[:, j] = self.deploy_delay[j]
+        self.drops = ([_Drop(self, k) for k in range(1, self.stages)]
+                      if self.descent and self.stages > 1 else [])
 
     def motors_at(self, t):
         table = self.table
@@ -118,17 +181,53 @@ class Batch:
         n = table.thrust.shape[0]
         if i >= n - 1:
             zero = np.zeros_like(table.thrust[0])
-            return zero, table.fraction[-1], zero
-        w = k - i
-        return tuple(a[i] * (1 - w) + a[i + 1] * w
-                     for a in (table.thrust, table.fraction, table.mdot))
+            thrust, fraction, mdot = zero, table.fraction[-1], zero
+        else:
+            w = k - i
+            thrust, fraction, mdot = (a[i] * (1 - w) + a[i + 1] * w
+                                      for a in (table.thrust, table.fraction, table.mdot))
+        if self.inhibited.any():  # a motor that was held off keeps its propellant
+            off = self.inhibited
+            thrust, mdot = np.where(off, 0.0, thrust), np.where(off, 0.0, mdot)
+            fraction = np.where(off, 1.0, fraction)
+        return thrust, fraction, mdot
+
+    def attached(self):
+        """Which motors are still on the rocket each run flies, shape (runs, motors)."""
+        return self.v.motor_stage[None, :] < self.level[:, None]
+
+    def mass_now(self, fraction):
+        """Mass of the rocket each run is flying."""
+        if self.stages == 1:
+            return self.v.mass_properties(fraction)[0]
+        mass = np.zeros(self.B)
+        for level in np.unique(self.level):
+            part = self.stacks[level - 1]
+            rows = self.level == level
+            mass[rows] = part.mass_properties(fraction[:, :part.n_motors])[0][rows]
+        return mass
 
     def evaluate(self, t, y, on_rail, diagnostics=False):
-        v = self.v
+        """Forces on each run, with the aerodynamics and mass of the stages it still has."""
+        levels = np.unique(self.level)
+        result = self._evaluate(self.stacks[levels[0] - 1], t, y, on_rail, diagnostics)
+        for level in levels[1:]:
+            part = self._evaluate(self.stacks[level - 1], t, y, on_rail, diagnostics)
+            rows = self.level == level
+            if diagnostics:
+                result[0][rows] = part[0][rows]
+                for key in result[1]:
+                    result[1][key] = np.where(rows, part[1][key], result[1][key])
+            else:
+                result[rows] = part[rows]
+        return result
+
+    def _evaluate(self, v, t, y, on_rail, diagnostics=False):
+        n = v.n_motors  # a stack's motors are the first n of the rocket's
         pos, vel = y[:, 0:3], y[:, 3:6]
         qw, qx, qy, qz = y[:, 6], y[:, 7], y[:, 8], y[:, 9]
         p, q, r = y[:, 10], y[:, 11], y[:, 12]
-        thrust, fraction, mdot = self.motors_at(t)
+        thrust, fraction, mdot = (a[:, :n] for a in self.motors_at(t))
         mass, xcg, ycg, zcg, i_axial, i_trans = v.mass_properties(fraction)
 
         r00 = 1 - 2 * (qy * qy + qz * qz)
@@ -169,16 +268,18 @@ class Batch:
             arm = xcg - x
             add(arm, -k * cna * (vby + r * arm), -k * cna * (vbz - q * arm))
 
+        incidence = np.sqrt(vby * vby + vbz * vbz) / safe_speed  # at the CG, for the interference
         for fin in v.fins:
-            arm = xcg - fin.centre(mach)
+            arm = xcg - fin.centre(mach, incidence)
             ey, ez = vby + r * arm, vbz - q * arm
             ratio = np.sqrt(ey * ey + ez * ez) / safe_speed
-            cna = fin.lift_slope(mach, ratio)
+            cna, cna_roll = fin.lift_slopes(mach, ratio)
             c = k * cna * fin_stall(ratio)
             add(arm, -c * (fin.kyy * ey + fin.kyz * ez), -c * (fin.kyz * ey + fin.kzz * ez))
-            roll_damping = np.minimum(k * cna * fin.count * fin.roll_radius**2,
+            roll_damping = np.minimum(k * cna_roll * fin.count * fin.roll_radius**2,
                                       1.5 * i_axial / self.s.dt_coast)
-            mx = mx - roll_damping * p + k * speed * cna * fin.count * fin.roll_radius * fin.cant
+            mx = (mx - roll_damping * p
+                  + k * speed * cna_roll * fin.count * fin.roll_radius * fin.cant)
 
         arm = xcg - v.planform_x
         ey, ez = vby + r * arm, vbz - q * arm
@@ -192,7 +293,7 @@ class Batch:
         my = my + drag * zcg
         mz = mz - drag * ycg
 
-        tx, ty, tz = thrust * self.ux, thrust * self.uy, thrust * self.uz
+        tx, ty, tz = thrust * self.ux[:, :n], thrust * self.uy[:, :n], thrust * self.uz[:, :n]
         rx = xcg[:, None] - v.x_nozzle
         ry = v.y - ycg[:, None]
         rz = v.z - zcg[:, None]
@@ -267,12 +368,180 @@ class Batch:
         }
         return dy, diag
 
+    # --- staging -----------------------------------------------------------
+
+    @staticmethod
+    def _rotation(q):
+        """Body to world rotation matrices of quaternions (w, x, y, z), shape (n, 3, 3)."""
+        qw, qx, qy, qz = q.T
+        r = np.empty((len(qw), 3, 3))
+        r[:, 0, 0] = 1 - 2 * (qy * qy + qz * qz)
+        r[:, 0, 1] = 2 * (qx * qy - qw * qz)
+        r[:, 0, 2] = 2 * (qx * qz + qw * qy)
+        r[:, 1, 0] = 2 * (qx * qy + qw * qz)
+        r[:, 1, 1] = 1 - 2 * (qx * qx + qz * qz)
+        r[:, 1, 2] = 2 * (qy * qz - qw * qx)
+        r[:, 2, 0] = 2 * (qx * qz - qw * qy)
+        r[:, 2, 1] = 2 * (qy * qz + qw * qx)
+        r[:, 2, 2] = 1 - 2 * (qx * qx + qy * qy)
+        return r
+
+    def _drops_busy(self):
+        busy = np.zeros(self.B, bool)
+        for drop in self.drops:
+            busy |= drop.active
+        return busy
+
+    def _drops_tumbling(self):
+        return any((drop.active & ~drop.deployed.any(axis=1)).any() for drop in self.drops)
+
+    def _next_event_ms(self, t_ms, active):
+        """The next whole millisecond at which a motor is to be checked, a stage separates or a
+        dropped stage opens a parachute, so that the steps land on them."""
+        soon = []
+        if self.chained.any():
+            waiting = (self.chained[None, :] & ~self.checked & ~self.inhibited
+                       & np.isfinite(self.ignition) & active[:, None])
+            if waiting.any():
+                soon.append(self.ignition[waiting])
+        for k in range(1, self.stages):
+            rows = active & (self.level > k) & np.isfinite(self.sep_due[:, k])
+            if rows.any():
+                soon.append(self.sep_due[rows, k])
+        for drop in self.drops:
+            waiting = drop.active[:, None] & ~drop.deployed & np.isfinite(drop.due)
+            if waiting.any():
+                soon.append(drop.due[waiting])
+        if not soon:
+            return None
+        times = np.concatenate(soon)
+        times = times[times * 1000 > t_ms + 1e-6]
+        if not len(times):
+            return None
+        return int(math.ceil(round(times.min() * 1000, 6))) - t_ms
+
+    def _hold(self, mask):
+        """Hold these motors off (the rocket was tilted too far to light them), and with them
+        everything that waits for them: the motors of the stage above and the separations
+        that follow their burnout, ejection charge or ignition."""
+        self.inhibited |= mask
+        stage = self.v.motor_stage
+        waiting = (self.kind == BELOW_EJECTION) | (self.kind == BELOW_BURNOUT)
+
+        parent = self.v.stage_parent
+
+        def alive(s):
+            mine = stage == s
+            return (self.lit[:, mine] & ~self.inhibited[:, mine]).any(axis=1)
+
+        for s in range(self.stages - 1, -1, -1):
+            if not (stage == s).any():
+                continue
+            below = [c for c in range(s + 1, self.stages) if parent[c] == s and (stage == c).any()]
+            if below:  # a motor that waits is lit by the first of the stages that hang from it
+                none_left = np.logical_and.reduce([~alive(c) for c in below])
+                for j in np.flatnonzero((stage == s) & waiting):
+                    self.inhibited[:, j] |= none_left & self.lit[:, j]
+            if s > 0 and self.sep_event[s] in ("ignition", "burnout", "ejection"):
+                self.sep_due[~alive(s), s] = np.inf
+        for s in range(1, self.stages):
+            if self.sep_event[s] == "upperignition" and (stage == parent[s]).any():
+                self.sep_due[~alive(parent[s]), s] = np.inf
+        live = self.lit & ~self.inhibited
+        self.burn_end = np.where(live, self.ends, 0.0).max(axis=1)
+        self.last_ignition = np.where(live, self.ign_times, 0.0).max(axis=1)
+
+    def _staging(self, t, dt, y, previous, active, on_rail, top, info):
+        """Motors that wait for an event are checked as they are due to light, and stages
+        leave when their time comes. Changes y (the CG moves) where a stage separates."""
+        r20 = 2 * (y[:, 7] * y[:, 9] - y[:, 6] * y[:, 8])
+        tilt = np.degrees(np.arccos(np.clip(r20, -1, 1)))
+        if self.chained.any():
+            due = (self.chained[None, :] & ~self.checked & ~self.inhibited
+                   & (self.ignition <= t + 1e-9) & active[:, None])
+            if due.any():
+                self.checked |= due
+                speed = np.linalg.norm(y[:, 3:6], axis=1)
+                for key, value in (("ignite_tilt", tilt), ("ignite_speed", speed),
+                                   ("ignite_altitude", y[:, 2])):
+                    info[key][due] = np.broadcast_to(value[:, None], due.shape)[due]
+                limit = self.s.airstart_max_tilt
+                if limit > 0 and (due & (tilt > limit)[:, None]).any():
+                    self._hold(due & (tilt > limit)[:, None])
+        for k in range(1, self.stages):
+            event = self.sep_event[k]
+            if event == "apogee":
+                rows = (active & top & ~on_rail & (self.level > k)
+                        & ~np.isfinite(self.sep_due[:, k]))
+                self.sep_due[rows, k] = t + self.sep_delay[k]
+            elif event in ("altitudeascending", "altitudedescending"):
+                height = self.sep_height[k]
+                z0, z1 = previous[:, 2], y[:, 2]
+                if event == "altitudeascending":
+                    crossed = (z0 < height) & (z1 >= height)
+                    left = (z1 - height) / np.maximum(z1 - z0, 1e-12)
+                else:
+                    crossed = (z0 >= height) & (z1 <= height)
+                    left = (height - z1) / np.maximum(z0 - z1, 1e-12)
+                rows = (active & ~on_rail & (self.level > k) & crossed
+                        & ~np.isfinite(self.sep_due[:, k]))
+                self.sep_due[rows, k] = (t - dt * left + self.sep_delay[k])[rows]
+        for k in range(1, self.stages):
+            rows = active & ~on_rail & (self.level > k) & (self.sep_due[:, k] <= t + 1e-9)
+            if rows.any():
+                self._separate(k, rows, t, y, tilt, info)
+
+    def _separate(self, k, rows, t, y, tilt, info):
+        """Stage k and everything below it leaves the rows' rockets. What is left flies on from
+        its own CG, with the velocity the rotation gives that point; what left is flown as a
+        point mass."""
+        fraction = self.motors_at(t)[1]
+        for old in np.unique(self.level[rows]):
+            sel = rows & (self.level == old)
+            before, after = self.stacks[old - 1], self.stacks[k - 1]
+            f = fraction[sel]
+            m0, x0, y0, z0 = before.mass_properties(f[:, :before.n_motors])[:4]
+            m1, x1, y1, z1 = after.mass_properties(f[:, :after.n_motors])[:4]
+            mb, xb, yb, zb = self.v.part_properties(k, old, f)
+            r = self._rotation(y[sel, 6:10])
+            spin = np.einsum("nij,nj->ni", r, y[sel, 10:13])
+            up = np.einsum("nij,nj->ni", r, np.column_stack([x0 - x1, y1 - y0, z1 - z0]))
+            away = np.einsum("nij,nj->ni", r, np.column_stack([x0 - xb, yb - y0, zb - z0]))
+            pos, vel = y[sel, 0:3].copy(), y[sel, 3:6].copy()
+            info["sep_time"][sel, k - 1] = t
+            info["sep_altitude"][sel, k - 1] = pos[:, 2]
+            info["sep_speed"][sel, k - 1] = np.linalg.norm(vel, axis=1)
+            info["sep_tilt"][sel, k - 1] = tilt[sel]
+            y[sel, 0:3] = pos + up
+            y[sel, 3:6] = vel + np.cross(spin, up)
+            if self.drops:
+                self.drops[k - 1].start(self, sel, t, pos + away, vel + np.cross(spin, away),
+                                        mb, old, xb)
+                carried = np.flatnonzero((self.dev_stage >= k) & (self.dev_stage < old))
+                if len(carried):  # which body each device rides on, for its descent rate
+                    info["device_body"][np.ix_(np.flatnonzero(sel), carried)] = k
+        self.level[rows] = k
+        for j, device in enumerate(self.devices):
+            if device.deploy_event == "lowerstageseparation" and device.stage == self.v.stage_parent[k]:
+                due = rows & ~np.isfinite(self.deploy_due[:, j])
+                self.deploy_due[due, j] = t + self.deploy_delay[j]
+        if self.devices:
+            on_board = self.level[:, None] > self.dev_stage[None, :]
+            self.cda_now = np.where(rows, ((self.deployed & on_board) * self.cda).sum(axis=1),
+                                    self.cda_now)
+
+    def _step_drops(self, t0, dt, info):
+        """Fly the stages that have left through the step from t0 to t0 + dt."""
+        for drop in self.drops:
+            if drop.active.any():
+                drop.step(self, t0, dt, info)
+
     def descent_rates(self, t, y):
         """OpenRocket's landing model: a point mass with the drag of every deployed device,
         sum(Cd * area), along the airspeed, and gravity. Attitude is not flown."""
         pos, vel = y[:, 0:3], y[:, 3:6]
         _, fraction, _ = self.motors_at(t)
-        mass = self.v.mass_properties(fraction)[0]
+        mass = self.mass_now(fraction)
         air = vel - self.weather.wind(t, pos[:, 2])
         rho = self.weather.atmosphere(pos[:, 2])[0]
         k = 0.5 * rho * self.cda_now * np.linalg.norm(air, axis=1) / mass
@@ -293,14 +562,20 @@ class Batch:
         """The longest step that keeps a freshly opened canopy's drag stable: one over
         d(drag acceleration)/d(speed), in whole milliseconds."""
         rows = active & self.falling
-        if not rows.any():
-            return None
-        _, fraction, _ = self.motors_at(t)
-        mass = self.v.mass_properties(fraction)[0]
-        air = y[:, 3:6] - self.weather.wind(t, y[:, 2])
-        rho = self.weather.atmosphere(y[:, 2])[0]
-        rate = rho * self.cda_now * np.linalg.norm(air, axis=1) / mass
-        fastest = float(rate[rows].max())
+        fastest = 0.0
+        if rows.any():
+            _, fraction, _ = self.motors_at(t)
+            mass = self.mass_now(fraction)
+            air = y[:, 3:6] - self.weather.wind(t, y[:, 2])
+            rho = self.weather.atmosphere(y[:, 2])[0]
+            rate = rho * self.cda_now * np.linalg.norm(air, axis=1) / mass
+            fastest = float(rate[rows].max())
+        for drop in self.drops:
+            if drop.active.any():
+                air = drop.vel - self.weather.wind(t, drop.pos[:, 2])
+                rho = self.weather.atmosphere(drop.pos[:, 2])[0]
+                rate = rho * drop.cda_now * np.linalg.norm(air, axis=1) / drop.mass
+                fastest = max(fastest, float(rate[drop.active].max()))
         return max(1, int(1000 / fastest)) if fastest > 0 else None
 
     def rk4(self, t, dt, y, on_rail, h):
@@ -336,6 +611,15 @@ class Batch:
         info = {key: np.full(B, np.nan) for key in
                 ("exit_time", "exit_speed", "exit_aoa", "exit_lit", "exit_thrust",
                  "end_time", "end_east", "end_north", "end_altitude")}
+        for key in ("sep_time", "sep_altitude", "sep_speed", "sep_tilt"):
+            if self.stages > 1:
+                info[key] = np.full((B, self.stages - 1), np.nan)
+        if self.chained.any():
+            for key in ("ignite_tilt", "ignite_speed", "ignite_altitude"):
+                info[key] = np.full((B, self.v.n_motors), np.nan)
+        if self.drops:
+            for key in ("drop_land_time", "drop_land_east", "drop_land_north", "drop_land_rate"):
+                info[key] = np.full((B, self.stages - 1), np.nan)
         status = np.zeros(B, int)
         apogee = np.zeros(B)
         max_speed = np.zeros(B)
@@ -345,10 +629,13 @@ class Batch:
             for key in ("apogee_time", "land_time", "land_east", "land_north", "land_rate",
                         "eject_vz"):
                 info[key] = np.full(B, np.nan)
-            for key in ("deploy_time", "deploy_altitude", "deploy_speed", "rate_before"):
+            for key in ("deploy_time", "deploy_altitude", "deploy_speed", "rate_before",
+                        "device_rate"):  # device_rate: how fast its body landed
                 info[key] = np.full((B, D), np.nan)
+            info["device_body"] = np.zeros((B, D), int)  # 0 rides on the main body, k on drop k
             landing = np.zeros(B, int)
             deployed = np.zeros((B, D), bool)
+            self.deployed = deployed
             past_top = np.zeros(B, bool)
             track = {key: [] for key in TRACK_KEYS}
             track_times = []
@@ -372,11 +659,11 @@ class Batch:
             record_track(0.0, done)
         t_ms = 0
         limit_ms = int(s.time_limit * 1000)
-        while not done.all() and t_ms < limit_ms:
+        while not (done & ~self._drops_busy()).all() and t_ms < limit_ms:
             step_ms = burn_ms if t_ms < coast_from else coast_ms
             if descent:
                 active = ~done
-                if not (active & ~self.falling).any():
+                if not (active & ~self.falling).any() and not self._drops_tumbling():
                     step_ms = descent_ms  # every run is under a canopy
                 stiff = self.stiff_step_ms(t_ms / 1000, y, active)
                 if stiff is not None:
@@ -390,6 +677,11 @@ class Batch:
                 if not ascent_over.all():
                     step_ms = min(step_ms, record_ms - t_ms % record_ms)
                 step_ms = min(step_ms, track_ms - t_ms % track_ms)
+            soon = self._next_event_ms(t_ms, ~done)
+            if soon is not None:
+                step_ms = min(step_ms, soon)  # land on the next ignition, separation or opening
+                if not ascent_over.all():  # and get back onto the grid the records are made on
+                    step_ms = min(step_ms, record_ms - t_ms % record_ms)
             dt = step_ms / 1000
             t = t_ms / 1000
             new = self.rk4(t, dt, y, on_rail, dt)
@@ -399,6 +691,7 @@ class Batch:
             previous, y = y, new
             t_ms += step_ms
             t = t_ms / 1000
+            self._step_drops(t - dt, dt, info)
 
             leaving = on_rail & ~done & (y[:, 0:3] @ self.rail >= self.travel)
             if leaving.any():
@@ -437,6 +730,7 @@ class Batch:
             info["end_east"][ascent_end] = y[ascent_end, 0]
             info["end_north"][ascent_end] = y[ascent_end, 1]
             info["end_altitude"][ascent_end] = y[ascent_end, 2]
+            self._staging(t, dt, y, previous, active, on_rail, top, info)
             if descent:
                 ended, previous_over = self._descent_events(
                     t, dt, y, previous, active, on_rail, top, ground, stuck, info, landing,
@@ -457,7 +751,10 @@ class Batch:
         for key, column in (("end_east", 0), ("end_north", 1), ("end_altitude", 2)):
             blank = unfinished & np.isnan(info[key])
             info[key][blank] = y[blank, column]
-        info.update(status=status, apogee=apogee, max_speed=max_speed, burn_end=self.burn_end)
+        info.update(status=status, apogee=apogee, max_speed=max_speed, burn_end=self.burn_end,
+                    held=self.inhibited.sum(axis=1).astype(float))
+        if self.drops:
+            info["drop_apogee"] = np.stack([drop.peak for drop in self.drops], axis=1)
         stacked = {key: np.stack(records[key], axis=1) for key in RECORD_KEYS}
         if not descent:
             return np.array(times), stacked, info
@@ -484,7 +781,8 @@ class Batch:
         past_top |= top
         free = active & ~on_rail
         for j, device in enumerate(self.devices):
-            waiting = free & ~deployed[:, j] & ~np.isfinite(self.deploy_due[:, j])
+            waiting = (free & ~deployed[:, j] & ~np.isfinite(self.deploy_due[:, j])
+                       & (self.level > self.dev_stage[j]))
             if device.deploy_event == "apogee":
                 self.deploy_due[waiting & top, j] = t + self.deploy_delay[j]
             elif device.deploy_event == "altitude":
@@ -496,11 +794,12 @@ class Batch:
                     at = t - dt * (height - y[:, 2]) / fall
                     self.deploy_due[crossed, j] = at[crossed] + self.deploy_delay[j]
 
-        due = active[:, None] & ~deployed & (self.deploy_due <= t + 1e-9)
+        on_board = self.level[:, None] > self.dev_stage[None, :]  # not left behind with a stage
+        due = active[:, None] & ~deployed & on_board & (self.deploy_due <= t + 1e-9)
         aborted = np.zeros(self.B, bool)
         if due.any():
             opening = due.any(axis=1)
-            thrust = self.motors_at(t)[0].sum(axis=1)
+            thrust = (self.motors_at(t)[0] * self.attached()).sum(axis=1)
             aborted = opening & (thrust > THRUST_EPSILON)
             speed = np.linalg.norm(y[:, 3:6], axis=1)
             for j in range(len(self.devices)):
@@ -513,7 +812,8 @@ class Batch:
             opened = opening & ~aborted & ~self.falling
             y[opened, 10:13] = 0.0  # the attitude is no longer flown
             self.falling |= opening & ~aborted
-            self.cda_now = (deployed * self.cda).sum(axis=1) if len(self.devices) else self.cda_now
+            self.cda_now = (((deployed & on_board) * self.cda).sum(axis=1)
+                            if len(self.devices) else self.cda_now)
             landing[aborted] = 3
 
         landed = ground & ~aborted
@@ -526,6 +826,122 @@ class Batch:
             info["land_east"][landed] = at[landed, 0]
             info["land_north"][landed] = at[landed, 1]
             info["land_rate"][landed] = -at[landed, 5]
+            carried = landed[:, None] & deployed & on_board
+            info["device_rate"][carried] = np.broadcast_to((-at[:, 5])[:, None], carried.shape)[carried]
             landing[landed] = np.where(deployed[landed].any(axis=1), 1, 2)
         landing[stuck] = 4
         return landed | aborted | stuck, previous_over
+
+
+class _Drop:
+    """The stage that leaves at one separation (and any below it), one per run, flown as a point
+    mass: tumbling until one of its parachutes or streamers opens, as OpenRocket does it."""
+
+    def __init__(self, batch, stage):
+        B, D = batch.B, len(batch.devices)
+        self.stage = stage
+        self.active = np.zeros(B, bool)
+        self.pos, self.vel = np.zeros((B, 3)), np.zeros((B, 3))
+        self.mass = np.ones(B)
+        self.cda_now = np.zeros(B)
+        self.tumble = np.zeros(B)
+        self.stream = np.zeros(B)
+        self.peak = np.full(B, np.nan)
+        self.top = np.zeros(B, bool)
+        self.tumbling = np.zeros(B, bool)  # cannot fly nose first: tumbles from the start
+        self.deployed = np.zeros((B, D), bool)
+        self.due = np.full((B, D), np.inf)
+        self.mine = np.zeros((B, D), bool)
+
+    def start(self, batch, rows, t, pos, vel, mass, high, x_cg):
+        """Set the rows going from the state of the stage as it leaves; high is the number of
+        stages the whole rocket had, so that stages stage..high-1 left together."""
+        self.active[rows] = True
+        self.pos[rows], self.vel[rows], self.mass[rows] = pos, vel, mass
+        self.tumble[rows] = batch.v.tumble_cda(self.stage, high)
+        self.stream[rows] = batch.v.stream_cda(self.stage, high)
+        self.tumbling[rows] = batch.v.stage_margin(self.stage, high, x_cg) < 0
+        self.peak[rows] = pos[:, 2]
+        self.top[rows] = vel[:, 2] <= 0
+        mine = (batch.dev_stage >= self.stage) & (batch.dev_stage < high)
+        self.mine[rows] = mine
+        self.deployed[rows] = batch.deployed[rows] & mine
+        for j in np.flatnonzero(mine):
+            due = batch.deploy_due[rows, j]
+            self.due[rows, j] = np.where(self.deployed[rows, j] | ~np.isfinite(due), np.inf,
+                                         np.maximum(due, t + 0.001))
+        self.cda_now[rows] = self._cda(batch)[rows]
+
+    def _cda(self, batch):
+        """Drag area: the parachutes that have opened, else the stage flying nose first until
+        its apogee and tumbling after it."""
+        opened = (self.deployed * batch.cda).sum(axis=1)
+        return np.where(self.deployed.any(axis=1), opened,
+                        np.where(self.top | self.tumbling, self.tumble, self.stream))
+
+    def _rates(self, batch, t, pos, vel):
+        air = vel - batch.weather.wind(t, pos[:, 2])
+        rho = batch.weather.atmosphere(pos[:, 2])[0]
+        k = 0.5 * rho * self.cda_now * np.linalg.norm(air, axis=1) / self.mass
+        acceleration = -k[:, None] * air
+        acceleration[:, 2] -= G0
+        return acceleration
+
+    def step(self, batch, t0, dt, info):
+        t = t0 + dt
+        rows = self.active[:, None]
+        p0, v0 = self.pos, self.vel
+        a1 = self._rates(batch, t0, p0, v0)
+        p2, v2 = p0 + dt / 2 * v0, v0 + dt / 2 * a1
+        a2 = self._rates(batch, t0 + dt / 2, p2, v2)
+        p3, v3 = p0 + dt / 2 * v2, v0 + dt / 2 * a2
+        a3 = self._rates(batch, t0 + dt / 2, p3, v3)
+        p4, v4 = p0 + dt * v3, v0 + dt * a3
+        a4 = self._rates(batch, t, p4, v4)
+        pos = p0 + dt / 6 * (v0 + 2 * v2 + 2 * v3 + v4)
+        vel = v0 + dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4)
+        before_z = p0[:, 2].copy()
+        self.pos, self.vel = np.where(rows, pos, p0), np.where(rows, vel, v0)
+        self.peak = np.where(self.active, np.fmax(self.peak, self.pos[:, 2]), self.peak)
+        k = self.stage - 1
+
+        # events of the devices it carries
+        falling = self.active & ~self.top & (self.vel[:, 2] <= 0)
+        self.top |= falling
+        for j, device in enumerate(batch.devices):
+            waiting = self.active & self.mine[:, j] & ~self.deployed[:, j] & ~np.isfinite(self.due[:, j])
+            if device.deploy_event == "apogee":
+                self.due[waiting & falling, j] = t + batch.deploy_delay[j]
+            elif device.deploy_event == "altitude":
+                height = device.deploy_altitude
+                crossed = waiting & (before_z >= height) & (self.pos[:, 2] <= height)
+                if crossed.any():
+                    fall = np.maximum(before_z - self.pos[:, 2], 1e-12)
+                    at = t - dt * (height - self.pos[:, 2]) / fall
+                    self.due[crossed, j] = at[crossed] + batch.deploy_delay[j]
+        fire = self.active[:, None] & ~self.deployed & (self.due <= t + 1e-9)
+        if fire.any():
+            speed = np.linalg.norm(self.vel, axis=1)
+            for j in np.flatnonzero(fire.any(axis=0)):
+                first = fire[:, j] & np.isnan(info["deploy_time"][:, j])  # not opened before
+                info["deploy_time"][first, j] = t
+                info["deploy_altitude"][first, j] = self.pos[first, 2]
+                info["deploy_speed"][first, j] = speed[first]
+                info["rate_before"][first, j] = -self.vel[first, 2]
+            self.deployed |= fire
+        self.cda_now = np.where(self.active, self._cda(batch), self.cda_now)
+
+        # landing
+        ground = self.active & (self.pos[:, 2] < 0)
+        if ground.any():
+            fall = np.maximum(before_z - self.pos[:, 2], 1e-12)
+            part = np.clip(before_z / fall, 0.0, 1.0)
+            at = p0 + part[:, None] * (self.pos - p0)
+            info["drop_land_time"][ground, k] = (t - (1 - part) * dt)[ground]
+            info["drop_land_east"][ground, k] = at[ground, 0]
+            info["drop_land_north"][ground, k] = at[ground, 1]
+            rate = -(v0[:, 2] + part * (self.vel[:, 2] - v0[:, 2]))
+            info["drop_land_rate"][ground, k] = rate[ground]
+            carried = ground[:, None] & self.deployed & self.mine
+            info["device_rate"][carried] = np.broadcast_to(rate[:, None], carried.shape)[carried]
+            self.active &= ~ground

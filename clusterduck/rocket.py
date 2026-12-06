@@ -7,7 +7,7 @@ transverse offsets from the rocket centreline.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -23,6 +23,7 @@ class MassItem:
     z: float = 0.0
     i_axial: float = 0.0  # moment of inertia about its own centre, roll axis
     i_trans: float = 0.0  # moment of inertia about its own centre, pitch/yaw axis
+    stage: int = 0  # 0 is the top stage; a higher number is further down the stack
 
 
 def combine(items, name="total"):
@@ -101,6 +102,10 @@ class BodySegment:
     shape: str = "conical"  # of the profile, and its shape parameter
     param: float = 0.0
     roughness: float = DEFAULT_ROUGHNESS  # m, of the outside surface
+    stage: int = 0
+    chain: int = 0  # 0 is the body on the centreline; each copy of a booster or pod has its own
+    y: float = 0.0  # where the axis of an off-centre body is, m
+    z: float = 0.0
 
     @property
     def fore_radius(self):
@@ -156,6 +161,14 @@ class FinSet:
     body_radius: float
     points: np.ndarray  # planform outline: (aft of root leading edge, outward from body)
     roughness: float = DEFAULT_ROUGHNESS  # m
+    # trapezoidal fins only (None otherwise): tip chord and how far aft the tip leading edge is
+    tip_chord: float | None = None
+    sweep_length: float | None = None
+    # the body segment the fins are attached to, for the fin-body interference
+    parent: BodySegment | None = field(default=None, repr=False, compare=False)
+    stage: int = 0
+    y: float = 0.0  # where the axis of the body the fins are on is, for a booster or pod
+    z: float = 0.0
 
     def __post_init__(self):
         pts = np.asarray(self.points, dtype=float)
@@ -233,10 +246,11 @@ class MotorSlot:
     ignition_event: str
     ignition_delay: float
     ejection_delay: float | None = None  # s after burnout; None = plugged (no charge)
+    stage: int = 0
 
 
 # OpenRocket's deployment events that a one-body flight can fly
-DEPLOY_EVENTS = ("ejection", "apogee", "altitude", "launch", "never")
+DEPLOY_EVENTS = ("ejection", "apogee", "altitude", "launch", "lowerstageseparation", "never")
 
 
 @dataclass
@@ -251,10 +265,37 @@ class RecoveryDevice:
     deploy_altitude: float = 200.0  # m above the launch site, crossed going down
     deploy_delay: float = 0.0  # s after the event
     id: str = ""
+    stage: int = 0
 
     @property
     def cda(self):
         return self.cd * self.area
+
+
+# OpenRocket's events that separate a stage from the one above it
+SEPARATION_EVENTS = ("launch", "ignition", "burnout", "ejection", "upperignition",
+                     "altitudeascending", "apogee", "altitudedescending", "never")
+
+
+@dataclass
+class Stage:
+    """One stage, numbered as OpenRocket numbers them: down the tree of the design, so a set of
+    boosters on a stage comes right after it. 0 is the sustainer. Its separation settings say
+    when it leaves; stage 0 has none. Separating a stage lets go of it and every stage numbered
+    after it, as in OpenRocket."""
+    name: str
+    number: int
+    separation: str = "never"  # one of SEPARATION_EVENTS
+    separation_altitude: float = 200.0  # m above the launch site
+    separation_delay: float = 0.0  # s after the event
+    parent: int | None = None  # the stage it hangs from: the one above it, or the one it is on
+    launch: bool = True  # lit from the pad: the lowest stage in line, and every booster
+    copies: int = 1  # booster sets: how many are fitted, each its own set of parts
+    booster: bool = False  # beside another stage rather than below it
+
+    @property
+    def label(self):
+        return f"{self.name} (x{self.copies})" if self.copies > 1 else self.name
 
 
 @dataclass
@@ -276,6 +317,19 @@ class Rocket:
     recovery_speed_warning: float = 20.0  # m/s, OpenRocket's high-speed deployment warning
     saved_flight: dict = field(default_factory=dict)  # events and landing of the saved simulation
     warnings: list = field(default_factory=list)
+    stages: list = field(default_factory=list)  # Stage, top first; empty means one stage
+
+    @property
+    def n_stages(self):
+        return max(len(self.stages), 1)
+
+    def upper(self, count):
+        """The rocket that is left when only the top `count` stages are still attached."""
+        keep = lambda items: [i for i in items if i.stage < count]  # noqa: E731
+        return replace(self, segments=keep(self.segments), fins=keep(self.fins),
+                       mass_items=keep(self.mass_items), slots=keep(self.slots),
+                       recovery=keep(self.recovery), stages=self.stages[:count],
+                       warnings=list(self.warnings))
 
     @property
     def length(self):
@@ -283,8 +337,21 @@ class Rocket:
 
     @property
     def radius(self):
-        return max((float(s.rs.max()) for s in self.segments), default=0.0)
+        """Largest radius of the body on the centreline, which the coefficients refer to."""
+        axial = [float(s.rs.max()) for s in self.segments if s.chain == 0]
+        return max(axial, default=max((float(s.rs.max()) for s in self.segments), default=0.0))
 
     @property
     def base_radius(self):
-        return self.segments[-1].aft_radius if self.segments else 0.0
+        """Radius of the tail of the body on the centreline."""
+        axial = [s for s in self.segments if s.chain == 0]
+        return axial[-1].aft_radius if axial else (self.segments[-1].aft_radius if self.segments else 0.0)
+
+    @property
+    def base_area(self):
+        """Area of every body's base, each behind its own wake: the body on the centreline and
+        each booster or pod."""
+        last = {}
+        for seg in self.segments:
+            last[seg.chain] = seg
+        return sum(math.pi * seg.aft_radius**2 for seg in last.values())

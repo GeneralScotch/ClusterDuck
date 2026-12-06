@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .flight import Batch
+from .flight import BELOW_BURNOUT, NEVER, OWN_BURNOUT, PAD, Batch, ignition_plan
 from .weather import correlated_noise, make_field, reference_wind
 
 IGNITION_DISTRIBUTIONS = ("normal", "uniform", "exponential", "lognormal")
@@ -23,6 +23,12 @@ class Settings:
     ignition_dist: str = "normal"
     fail_prob: float = 0.0
     force_fail: tuple = ()  # motor numbers (1-based) that never light, run 0 excepted
+    # air-starts and staging: motors that wait for an event (a lower stage burning out or firing
+    # its charge) rather than the pad. None = as for the pad.
+    airstart_sigma: float | None = None  # s, scatter of the delay from the event to ignition
+    airstart_fail: float | None = None  # chance that such a motor does not light
+    airstart_max_tilt: float = 0.0  # deg: such a motor is not lit if the rocket is tilted more; 0 = off
+    separation_sigma: float = 0.0  # s, scatter of the delay from a stage's event to its separation
     # thrust
     impulse_sigma: float = 0.03
     burn_sigma: float = 0.03
@@ -82,6 +88,9 @@ class Inputs:
     wind_turn: np.ndarray = None  # radians the run's wind is turned by
     member: np.ndarray = None  # which ensemble member the run flies
     eject_delay: np.ndarray = None  # (runs, motors) s after burnout; NaN = no charge fires
+    separation: np.ndarray = None  # (runs, stages) s a stage leaves the one above; NaN = never,
+    # or when it is found in flight (apogee, altitude); stage 0 has none
+    chained: np.ndarray = None  # (motors,) lit by an event of another stage, not by the pad
 
 
 @dataclass
@@ -92,28 +101,101 @@ class ThrustTable:
     mdot: np.ndarray
 
 
+def _jitter(dist, sigma, z, u):
+    if dist == "uniform":
+        return sigma * u
+    if dist == "exponential":
+        return -sigma * np.log1p(-u)
+    if dist == "lognormal":
+        return sigma * np.exp(0.8 * z)
+    return sigma * z
+
+
+def resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, jitter, survive, force=()):
+    """Ignition and separation times of motors and stages that wait for events.
+
+    ignition and lit hold the pad motors' values on entry; they are filled in for the others,
+    stage by stage from the bottom of the rocket, each from the real burnout of the stage below
+    in that run. A stage's burnout is when its last lit motor finishes and its ejection charge
+    when its first charge fires. Returns the stage events: burnout, ejection charge and first
+    ignition of each stage, in s with NaN where they never happen."""
+    kind, delay = plan
+    n, stages = ignition.shape[0], vehicle.n_stages
+    burnout = np.full((n, stages), np.nan)
+    ejection = np.full((n, stages), np.nan)
+    first = np.full((n, stages), np.nan)
+    stage = vehicle.motor_stage
+    for s in range(stages - 1, -1, -1):
+        mine = np.flatnonzero(stage == s)
+        if not len(mine):
+            continue
+        end = np.where(lit[:, mine], ignition[:, mine] + vehicle.burn_time[mine] * burn[:, mine],
+                       np.nan)
+        pad_end = np.where(kind[mine] == PAD, end, np.nan)
+        own = np.fmax.reduce(pad_end, axis=1)
+        for j in mine:
+            if kind[j] == PAD:
+                continue
+            if kind[j] == NEVER:
+                trigger = np.full(n, np.nan)
+            elif kind[j] == OWN_BURNOUT:
+                trigger = own
+            else:  # the first event of the stages that hang from this one
+                below = [c for c in range(s + 1, stages) if vehicle.stage_parent[c] == s]
+                events = burnout if kind[j] == BELOW_BURNOUT else ejection
+                trigger = (np.fmin.reduce(events[:, below], axis=1) if below
+                           else np.full(n, np.nan))
+            ok = np.isfinite(trigger) & survive[:, j]
+            if j + 1 in force:
+                ok[1:] = False  # run 0 is the nominal flight
+            when = trigger + np.maximum(delay[j] + jitter[:, j], 0.0)
+            lit[:, j] = ok
+            ignition[:, j] = np.where(ok, when, np.nan)
+        end = np.where(lit[:, mine], ignition[:, mine] + vehicle.burn_time[mine] * burn[:, mine],
+                       np.nan)
+        charge = end + eject_delay[:, mine]
+        burnout[:, s] = np.fmax.reduce(end, axis=1)
+        ejection[:, s] = np.fmin.reduce(charge, axis=1)
+        first[:, s] = np.fmin.reduce(np.where(lit[:, mine], ignition[:, mine], np.nan), axis=1)
+    return burnout, ejection, first
+
+
+def separation_times(vehicle, events, extra):
+    """When each stage leaves the stage above it, (runs, stages), from the events of the stages.
+    extra is the scatter of the delay, s, of the same shape. NaN where it never happens or is
+    only found in flight."""
+    burnout, ejection, first = events
+    out = np.full(burnout.shape, np.nan)
+    for k in range(1, vehicle.n_stages):
+        stage = vehicle.rocket.stages[k]
+        base = {"launch": np.zeros(len(out)), "ignition": first[:, k], "burnout": burnout[:, k],
+                "ejection": ejection[:, k],
+                "upperignition": first[:, vehicle.stage_parent[k]]}.get(stage.separation)
+        if base is not None:
+            out[:, k] = base + np.maximum(stage.separation_delay + extra[:, k], 0.0)
+    return out
+
+
 def nominal_ignition(vehicle):
     """Scheduled ignition time of every motor and whether it is ever commanded."""
-    slots = vehicle.rocket.slots
-    delay = np.zeros(len(slots))
-    commanded = np.ones(len(slots), bool)
-    at_launch = [i for i, s in enumerate(slots) if s.ignition_event in ("automatic", "launch", "")]
-    first_burnout = max((vehicle.burn_time[i] for i in at_launch), default=0.0)
-    for i, slot in enumerate(slots):
-        if slot.ignition_event == "never":
-            commanded[i] = False
-        elif slot.ignition_event in ("burnout", "ejectioncharge"):
-            delay[i] = first_burnout + slot.ignition_delay
-        else:
-            delay[i] = slot.ignition_delay
-    return delay, commanded
+    plan = ignition_plan(vehicle)
+    kind, delay = plan
+    m = vehicle.n_motors
+    ignition = np.where(kind == PAD, delay, np.nan)[None, :]
+    lit = (kind == PAD)[None, :]
+    resolve_chain(vehicle, plan, ignition, lit, np.ones((1, m)),
+                  rated_ejection_delays(vehicle)[None, :], np.zeros((1, m)), np.ones((1, m), bool))
+    return np.nan_to_num(ignition[0]), lit[0].copy()
 
 
 def draw_inputs(vehicle, s):
     """Random inputs for run 0 (the nominal baseline) plus s.runs Monte Carlo runs."""
     n, m = s.runs + 1, vehicle.n_motors
-    delay, commanded = nominal_ignition(vehicle)
-    ignition = np.zeros((n, m))
+    plan = ignition_plan(vehicle)
+    kind, delay = plan
+    pad = kind == PAD
+    commanded = kind != NEVER
+    ignition = np.full((n, m), np.nan)
     lit = np.zeros((n, m), bool)
     impulse = np.ones((n, m))
     burn = np.ones((n, m))
@@ -123,7 +205,14 @@ def draw_inputs(vehicle, s):
     shift, turn = np.zeros(n), np.zeros(n)
     members = 1 if s.weather is None or s.steady_weather else s.weather.members
     member = np.arange(n) % members  # run 0 flies the first member, the control forecast
-    ignition[0], lit[0] = delay, commanded
+    ignition[0, pad] = delay[pad]
+    lit[0] = pad
+    # what the motors that wait for an event draw: the pad's own draws, scaled differently
+    air_sigma = s.ignition_sigma if s.airstart_sigma is None else s.airstart_sigma
+    air_fail = s.fail_prob if s.airstart_fail is None else s.airstart_fail
+    air_jitter = np.zeros((n, m))
+    survive = np.ones((n, m), bool)
+    separation_jitter = np.zeros((n, vehicle.n_stages))
     for run in range(1, n):
         # One stream per run, so run k is the same whatever the number of runs or the sigmas.
         rng = np.random.default_rng([s.seed, 0, run])
@@ -132,15 +221,10 @@ def draw_inputs(vehicle, s):
         u_fail = rng.random(m)
         z_imp, z_burn, z_my, z_mz = (rng.standard_normal(m) for _ in range(4))
         z_wind, z_dir = rng.standard_normal(2)
-        if s.ignition_dist == "uniform":
-            jitter = s.ignition_sigma * u_ign
-        elif s.ignition_dist == "exponential":
-            jitter = -s.ignition_sigma * np.log1p(-u_ign)
-        elif s.ignition_dist == "lognormal":
-            jitter = s.ignition_sigma * np.exp(0.8 * z_ign)
-        else:
-            jitter = s.ignition_sigma * z_ign
-        lit[run] = commanded & (u_fail >= s.fail_prob)
+        jitter = _jitter(s.ignition_dist, s.ignition_sigma, z_ign, u_ign)
+        air_jitter[run] = _jitter(s.ignition_dist, air_sigma, z_ign, u_ign)
+        survive[run] = u_fail >= air_fail
+        lit[run] = pad & (u_fail >= s.fail_prob)
         for number in s.force_fail:
             lit[run, number - 1] = False
         times = delay + jitter
@@ -149,7 +233,7 @@ def draw_inputs(vehicle, s):
             earliest = delay[lit[run]].min()
             first = lit[run] & np.isclose(delay, earliest)
             times = times - (times[first].min() - earliest)
-        ignition[run] = np.maximum(times, 0.0)
+        ignition[run] = np.where(pad, np.maximum(times, 0.0), np.nan)
         impulse[run] = np.clip(1 + s.impulse_sigma * z_imp, 0.5, 1.5)
         burn[run] = np.clip(1 + s.burn_sigma * z_burn, 0.5, 1.5)
         mis_y[run] = math.radians(s.misalign_deg) * z_my
@@ -158,12 +242,18 @@ def draw_inputs(vehicle, s):
         wind_from[run] = math.radians(s.wind_from + s.wind_dir_sigma * z_dir)
         shift[run] = s.wind_sigma * z_wind
         turn[run] = math.radians(s.wind_dir_sigma * z_dir)
+        if s.separation_sigma > 0:
+            separation_jitter[run] = s.separation_sigma * np.random.default_rng(
+                [s.seed, 7, run]).standard_normal(vehicle.n_stages)
     ignition = np.where(lit, ignition, np.nan)
     eject_delay = draw_ejection_delays(vehicle, s, n)
+    events = resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, air_jitter,
+                           survive & commanded, tuple(s.force_fail))
+    separation = separation_times(vehicle, events, separation_jitter)
     ends = np.where(lit, np.nan_to_num(ignition) + vehicle.burn_time * burn, 0.0)
     samples = int(math.ceil(ends.max() / s.dt_burn)) + 2
     inputs = Inputs(ignition, lit, impulse, burn, mis_y, mis_z, wind, wind_from, samples,
-                    shift, turn, member, eject_delay)
+                    shift, turn, member, eject_delay, separation, kind != PAD)
     if s.weather is not None:  # report each run's wind just above the site
         inputs.wind_speed, inputs.wind_from = reference_wind(s, inputs)
     return inputs
@@ -289,7 +379,9 @@ def compute_metrics(study):
 
     moment_y = np.where(free, np.nan_to_num(rec["moment_y"]), 0.0)
     moment_z = np.where(free, np.nan_to_num(rec["moment_z"]), 0.0)
-    ignition = np.where(inp.lit, inp.ignition, np.nan)
+    # the spread of ignition is the pad's; motors that wait for an event are timed from it
+    pad = ~inp.chained if inp.chained is not None else np.ones(inp.lit.shape[1], bool)
+    ignition = np.where(inp.lit & pad, inp.ignition, np.nan)
     spread = np.fmax.reduce(ignition, axis=1) - np.fmin.reduce(ignition, axis=1)
     impulse = np.where(inp.lit, inp.impulse_scale * 1.0, np.nan)
     flew = np.isfinite(info["exit_time"])
@@ -337,7 +429,32 @@ def compute_metrics(study):
         "max_speed": info["max_speed"],
         "status": info["status"],
         **(recovery_metrics(study) if s.descent else {}),
+        **staging_metrics(study),
     }
+
+
+def staging_metrics(study):
+    """Stage separations, the state of the rocket when motors that wait for an event are due
+    to light, and where the stages that left came down. Separations and stages are numbered from
+    1: separation k is stage k (counting from the top, which is stage 0) leaving the one above."""
+    info, inp = study.info, study.inputs
+    out = {}
+    for k in range(info["sep_time"].shape[1] if "sep_time" in info else 0):
+        for name in ("time", "altitude", "speed", "tilt"):
+            out[f"sep_{name}_{k + 1}"] = info[f"sep_{name}"][:, k]
+    if "ignite_tilt" in info:
+        out["airstart_tilt"] = np.fmax.reduce(info["ignite_tilt"], axis=1)
+        out["airstart_speed"] = np.fmin.reduce(info["ignite_speed"], axis=1)
+        out["airstart_altitude"] = np.fmin.reduce(info["ignite_altitude"], axis=1)
+        out["airstart_not_lit"] = (~inp.lit & inp.chained).sum(axis=1).astype(float)
+        out["airstart_held"] = info["held"]
+    if "drop_land_time" in info:
+        for k in range(info["drop_land_time"].shape[1]):
+            east, north = info["drop_land_east"][:, k], info["drop_land_north"][:, k]
+            out[f"drop_distance_{k + 1}"] = np.hypot(east, north)
+            out[f"drop_rate_{k + 1}"] = info["drop_land_rate"][:, k]
+            out[f"drop_apogee_{k + 1}"] = info["drop_apogee"][:, k]
+    return out
 
 
 def recovery_metrics(study):
@@ -352,12 +469,14 @@ def recovery_metrics(study):
     }
     deploy_time, rate_before = info["deploy_time"], info["rate_before"]
     n, D = deploy_time.shape
+    body = info["device_body"]  # a stage that has separated falls on its own, under its own devices
     rate_under = np.full((n, D), np.nan)
     for i in range(n):
         opened = [j for j in np.argsort(deploy_time[i]) if np.isfinite(deploy_time[i, j])]
         for k, j in enumerate(opened):
-            later = [o for o in opened[k + 1:] if deploy_time[i, o] > deploy_time[i, j]]
-            rate_under[i, j] = rate_before[i, later[0]] if later else info["land_rate"][i]
+            later = [o for o in opened[k + 1:]
+                     if deploy_time[i, o] > deploy_time[i, j] and body[i, o] == body[i, j]]
+            rate_under[i, j] = rate_before[i, later[0]] if later else info["device_rate"][i, j]
     for j in range(D):
         out[f"deploy_time_{j + 1}"] = deploy_time[:, j]
         out[f"deploy_altitude_{j + 1}"] = info["deploy_altitude"][:, j]
@@ -377,16 +496,20 @@ def breakdown(vehicle, s, runs, progress=None):
     quiet = dict(runs=runs, impulse_sigma=0.0, burn_sigma=0.0, noise_sigma=0.0,
                  misalign_deg=0.0, fail_prob=0.0, force_fail=(), wind_sigma=0.0,
                  wind_dir_sigma=0.0, turbulence=0.0, ignition_sigma=0.0, steady_weather=True,
-                 descent=False)
+                 descent=False, airstart_sigma=None, airstart_fail=None, separation_sigma=0.0)
     variants = [
-        ("Ignition timing only", dict(ignition_sigma=s.ignition_sigma)),
+        ("Ignition timing only", dict(ignition_sigma=s.ignition_sigma,
+                                      airstart_sigma=s.airstart_sigma)),
         ("Thrust noise only", dict(impulse_sigma=s.impulse_sigma, burn_sigma=s.burn_sigma,
                                    noise_sigma=s.noise_sigma)),
     ]
-    if s.fail_prob > 0 or s.force_fail:
-        variants.append(("Motor failures only", dict(fail_prob=s.fail_prob, force_fail=s.force_fail)))
+    if s.fail_prob > 0 or s.force_fail or (s.airstart_fail or 0) > 0:
+        variants.append(("Motor failures only", dict(fail_prob=s.fail_prob, force_fail=s.force_fail,
+                                                     airstart_fail=s.airstart_fail)))
     if s.misalign_deg > 0:
         variants.append(("Misalignment only", dict(misalign_deg=s.misalign_deg)))
+    if s.separation_sigma > 0:
+        variants.append(("Separation timing only", dict(separation_sigma=s.separation_sigma)))
     out = []
     for label, extra in variants:
         if progress:

@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<openrocket version="1.9" creator="ClusterDuck stress test generator">
+  <rocket>
+    <name>Example: 4 inch dual deploy (K1100T)</name>
+    <motorconfiguration configid="c70336b7-2c1b-5c2a-9bd7-ebac4b398b00" default="true">
+      <name>K1100T</name>
+    </motorconfiguration>
+    <referencetype>maximum</referencetype>
+    <subcomponents>
+<stage>
+  <name>Sustainer</name>
+  
+  <subcomponents>
+<nosecone>
+  <name>Nose cone</name>
+  <material type="bulk" density="1850.0">Fiberglass</material>
+  <finish>smooth</finish>
+  <length>0.42</length>
+  <thickness>0.002</thickness>
+  <shape>ogive</shape>
+  <shapeparameter>1.0</shapeparameter>
+  <aftradius>0.0508</aftradius>
+  <aftshoulderradius>0.048299999999999996</aftshoulderradius>
+  <aftshoulderlength>0.1016</aftshoulderlength>
+  <aftshoulderthickness>0.002</aftshoulderthickness>
+  <aftshouldercapped>true</aftshouldercapped>
+</nosecone>
+<bodytube>
+  <name>Airframe</name>
+  <material type="bulk" density="1850.0">Fiberglass</material>
+  <finish>smooth</finish>
+  <length>1.4</length>
+  <thickness>0.0016</thickness>
+  <radius>0.0508</radius>
+  
+  <subcomponents>
+<trapezoidfinset>
+  <name>Fins</name>
+  <fincount>4</fincount>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="1850.0">G10</material>
+  <finish>smooth</finish>
+  <thickness>0.004</thickness>
+  <crosssection>airfoil</crosssection>
+  <rootchord>0.2</rootchord>
+  <tipchord>0.08</tipchord>
+  <sweeplength>0.12</sweeplength>
+  <height>0.1</height>
+</trapezoidfinset>
+<masscomponent>
+  <name>Payload</name>
+  <axialoffset method="top">0.02</axialoffset>
+  <packedlength>0.12</packedlength>
+  <packedradius>0.035559999999999994</packedradius>
+  <mass>0.6</mass>
+</masscomponent>
+<masscomponent>
+  <name>Recovery</name>
+  <axialoffset method="top">0.18</axialoffset>
+  <packedlength>0.12</packedlength>
+  <packedradius>0.035559999999999994</packedradius>
+  <mass>0.118</mass>
+</masscomponent>
+<railbutton>
+  <name>Forward rail button</name>
+  <axialoffset method="top">0.48999999999999994</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.016</outerdiameter>
+  <height>0.012</height>
+</railbutton>
+<railbutton>
+  <name>Aft rail button</name>
+  <axialoffset method="bottom">-0.03</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.016</outerdiameter>
+  <height>0.012</height>
+</railbutton>
+<parachute>
+  <name>Drogue 0.6 m</name>
+  <axialoffset method="top">0.3</axialoffset>
+  <overridemass>0.08</overridemass><overridesubcomponentsmass>false</overridesubcomponentsmass>
+  <packedlength>0.08</packedlength>
+  <packedradius>0.02</packedradius>
+  <cd>auto</cd>
+  <material type="surface" density="0.067">Ripstop nylon</material>
+  <deployevent>apogee</deployevent>
+  <deployaltitude>200.0</deployaltitude>
+  <deploydelay>0.0</deploydelay>
+  <diameter>0.6</diameter>
+  <linecount>8</linecount>
+  <linelength>0.6</linelength>
+  <linematerial type="line" density="0.0018">Nylon cord</linematerial>
+</parachute>
+<parachute>
+  <name>Main 1.8 m</name>
+  <axialoffset method="top">0.4</axialoffset>
+  <overridemass>0.3</overridemass><overridesubcomponentsmass>false</overridesubcomponentsmass>
+  <packedlength>0.08</packedlength>
+  <packedradius>0.02</packedradius>
+  <cd>auto</cd>
+  <material type="surface" density="0.067">Ripstop nylon</material>
+  <deployevent>altitude</deployevent>
+  <deployaltitude>250.0</deployaltitude>
+  <deploydelay>0.0</deploydelay>
+  <diameter>1.8</diameter>
+  <linecount>8</linecount>
+  <linelength>1.8</linelength>
+  <linematerial type="line" density="0.0018">Nylon cord</linematerial>
+</parachute>
+<innertube>
+  <name>Motor mount</name>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <length>0.41800000000000004</length>
+  <outerradius>0.0283</outerradius>
+  <thickness>0.0008</thickness>
+  <radialposition>0.0</radialposition>
+  <radialdirection>0.0</radialdirection>
+  
+  <motormount>
+  <ignitionevent>automatic</ignitionevent>
+  <ignitiondelay>0.0</ignitiondelay>
+  <overhang>0.005</overhang>
+  <motor configid="c70336b7-2c1b-5c2a-9bd7-ebac4b398b00">
+    <type>reload</type>
+    <manufacturer>AeroTech</manufacturer>
+    <designation>K1100T</designation>
+    <diameter>0.054</diameter>
+    <length>0.398</length>
+    <delay>none</delay>
+  </motor>
+</motormount>
+</innertube>
+<centeringring>
+  <name>Centering ring 1</name>
+  <axialoffset method="bottom">-0.005</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 2</name>
+  <axialoffset method="bottom">-0.20900000000000002</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 3</name>
+  <axialoffset method="bottom">-0.40800000000000003</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+  </subcomponents>
+</bodytube>
+  </subcomponents>
+</stage>
+    </subcomponents>
+  </rocket>
+  <simulations/>
+</openrocket>

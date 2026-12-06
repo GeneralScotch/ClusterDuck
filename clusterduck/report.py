@@ -144,15 +144,15 @@ def figure_layout(vehicle):
     fig, (side, rear) = plt.subplots(1, 2, figsize=(12, 4.2), gridspec_kw={"width_ratios": [2.6, 1]})
     for seg in rocket.segments:
         x = seg.x + seg.xs
-        side.fill_between(x, -seg.rs, seg.rs, color="#eef1f5", lw=0)
-        side.plot(x, seg.rs, color=INK, lw=0.9)
-        side.plot(x, -seg.rs, color=INK, lw=0.9)
+        side.fill_between(x, seg.y - seg.rs, seg.y + seg.rs, color="#eef1f5", lw=0)
+        side.plot(x, seg.y + seg.rs, color=INK, lw=0.9)
+        side.plot(x, seg.y - seg.rs, color=INK, lw=0.9)
         for end, k in ((seg.x, 0), (seg.x + seg.length, -1)):
-            side.plot([end, end], [-seg.rs[k], seg.rs[k]], color=MUTED, lw=0.6)
+            side.plot([end, end], [seg.y - seg.rs[k], seg.y + seg.rs[k]], color=MUTED, lw=0.6)
     for fins in rocket.fins:
         for sign in (1, -1):
             pts = np.column_stack([fins.x_root + fins.points[:, 0],
-                                   sign * (fins.body_radius + fins.points[:, 1])])
+                                   fins.y + sign * (fins.body_radius + fins.points[:, 1])])
             side.add_patch(Polygon(pts, closed=True, facecolor="#d5dbe3", edgecolor=INK, lw=0.9))
     for i in range(vehicle.n_motors):
         x1 = vehicle.x_nozzle[i]
@@ -177,13 +177,17 @@ def figure_layout(vehicle):
 
 def _draw_motor_face(ax, face, label=False):
     ax.add_patch(Circle((0, 0), face.radius * 1000, fill=False, color=INK, lw=1))
+    reach = face.radius
+    for y, z, radius in (face.bodies if face.bodies is not None else ()):  # boosters and pods
+        ax.add_patch(Circle((y * 1000, z * 1000), radius * 1000, fill=False, color=INK, lw=1))
+        reach = max(reach, math.hypot(y, z) + radius)
     for i in range(face.n_motors):
         pos = (face.y[i] * 1000, face.z[i] * 1000)
         ax.add_patch(Circle(pos, face.motor_radius[i] * 1000, fill=True, facecolor="#f4f5f7",
                             edgecolor=MUTED, lw=0.9, zorder=1))
         if label:
             ax.annotate(f"{i + 1}", pos, ha="center", va="center", fontsize=11, color=INK, zorder=3)
-    limit = max(face.radius, face.diameter / 2) * 1000 * 1.08
+    limit = max(reach, face.diameter / 2) * 1000 * 1.08
     ax.set_xlim(-limit, limit)
     ax.set_ylim(-limit, limit)
     ax.set_aspect("equal")
@@ -456,9 +460,10 @@ def _map_view(ax, east, north, floor=250.0):
     ax.set_ylim(mid[1] - half, mid[1] + half)
 
 
-def figure_landing_map(study, image=None):
+def figure_landing_map(study, image=None, labels=()):
     """Where each run came down, with the apogee positions faint behind. Over a club pad's
-    aerial image when the site has one (image: a siteimage.PadImage, or None to look it up)."""
+    aerial image when the site has one (image: a siteimage.PadImage, or None to look it up).
+    labels names the stages that separate, from the second."""
     info = study.info
     if image is None:
         image = siteimage.load(getattr(study.settings, "site", None))
@@ -478,6 +483,13 @@ def figure_landing_map(study, image=None):
     if bare.any():
         ax.scatter(east[bare], north[bare], s=26, color=CRITICAL, marker="^", alpha=0.8,
                    label="landed without recovery", **edge)
+    dropped = []
+    for k in range(info["drop_land_east"].shape[1] if "drop_land_east" in info else 0):
+        d_east, d_north = info["drop_land_east"][:, k], info["drop_land_north"][:, k]
+        ax.scatter(d_east[runs], d_north[runs], s=22, color=CATEGORICAL[2 + k % 5], marker="s",
+                   alpha=0.8, label=f"{labels[k] if k < len(labels) else f'stage {k + 2}'} that separated",
+                   **edge)
+        dropped.append((d_east[runs], d_north[runs]))
     if landing[0] in (1, 2):
         ax.scatter(east[0], north[0], s=80, color=ORANGE, edgecolor="white", label="nominal",
                    zorder=3)
@@ -490,8 +502,10 @@ def figure_landing_map(study, image=None):
     ax.set_title(f"Landing positions at {image.name}" if image else "Landing positions")
     if image:
         shown = landing != 0
-        _map_view(ax, np.concatenate([east[shown], info["end_east"][tops]]),
-                  np.concatenate([north[shown], info["end_north"][tops]]))
+        _map_view(ax, np.concatenate([east[shown], info["end_east"][tops]]
+                                     + [d[0] for d in dropped]),
+                  np.concatenate([north[shown], info["end_north"][tops]]
+                                 + [d[1] for d in dropped]))
         ax.imshow(image.pixels, extent=image.extent, origin="upper", zorder=0,
                   interpolation="antialiased")
         ax.grid(color="white", alpha=0.25)
@@ -571,7 +585,8 @@ def recovery_rows(vehicle):
     for device in vehicle.rocket.recovery:
         when = {"ejection": "at the ejection charge", "apogee": "at apogee",
                 "altitude": f"descending through {device.deploy_altitude:g} m",
-                "launch": "at launch", "never": "never"}[device.deploy_event]
+                "launch": "at launch", "lowerstageseparation": "when the stage below separates",
+                "never": "never"}[device.deploy_event]
         if device.deploy_delay > 0 and device.deploy_event != "never":
             when += f", then {device.deploy_delay:g} s"
         rows.append((device.name, device.kind, f"{device.area:.3f} m2",
@@ -967,6 +982,7 @@ def headline(vehicle, study):
     ]
     if s.descent:
         rows += recovery_headline(vehicle, study, pct)
+    rows += staging_headline(vehicle, study, pct)
     if vehicle.n_motors > 1:
         ratio = single_motor_check(vehicle)
         rows.append(("Thrust-to-weight on a single motor", f"{ratio:.1f}",
@@ -1042,10 +1058,19 @@ def rocket_rows(vehicle):
         s = summary[label]
         info.append((f"At {label}", f"mass {s['mass'] * 1000:.0f} g, CG {s['cg'] * 1000:.0f} mm, "
                      f"CP {s['cp'] * 1000:.0f} mm, margin {s['margin']:.2f} cal"))
+    stages = vehicle.rocket.stages
+    for count in range(1, vehicle.n_stages):
+        s = vehicle.stacks[count - 1].static_summary()["burnout"]
+        names = " + ".join(stage.label for stage in stages[:count])
+        info.append((f"{names} alone, motors burnt out",
+                     f"mass {s['mass'] * 1000:.0f} g, CG {s['cg'] * 1000:.0f} mm, "
+                     f"CP {s['cp'] * 1000:.0f} mm, margin {s['margin']:.2f} cal"))
     motors = []
     for i, (slot, curve) in enumerate(zip(vehicle.rocket.slots, vehicle.curves)):
         when = f"{delay[i]:.2f} s" if commanded[i] else "never"
-        motors.append((str(i + 1), curve.designation, slot.mount_name,
+        mount = (slot.mount_name if vehicle.n_stages == 1
+                 else f"{slot.mount_name} ({stages[slot.stage].label})")
+        motors.append((str(i + 1), curve.designation, mount,
                        f"{slot.y * 1000:+.1f}, {slot.z * 1000:+.1f}",
                        f"{curve.total_impulse:.1f} N s", f"{curve.burn_time:.2f} s", when, curve.source))
     return info, motors
@@ -1131,6 +1156,9 @@ def _setting_rows(s):
         skip |= {"wind", "wind_from"}
         if s.weather.name == "multilayer":
             skip.add("turbulence")
+    for key in ("airstart_sigma", "airstart_fail", "airstart_max_tilt", "separation_sigma"):
+        if getattr(s, key) in (None, 0.0):  # not used, or as for the pad
+            skip.add(key)
     rows = [(k.replace("_", " "), getattr(s, k)) for k in s.__dataclass_fields__ if k not in skip]
     return rows + ([("weather", "basic")] if s.weather is None else s.weather.rows())
 
@@ -1138,11 +1166,165 @@ def _setting_rows(s):
 RECOVERY_LIMITS = ("Recovery follows OpenRocket's landing model: once a device deploys, the "
                    "rocket is a point mass slowed by the sum of each deployed device's drag "
                    "coefficient times its area, canopies open instantly, and the body's own drag "
-                   "and any separation into parts are ignored. ")
+                   "is ignored. ")
+STAGING_LIMITS = ("A stage separates cleanly at the moment its event fires, with nothing to push "
+                  "it away or to make it collide with what it leaves, and it is flown as a point "
+                  "mass; its tumbling drag is an estimate and nothing about staging has been "
+                  "checked against flight data. ")
 
 
 def _number(value, spec):
     return format(value, spec) if np.isfinite(value) else "-"
+
+
+def _quantiles(m, key, spec):
+    """The median and 5th-95th percentile of a metric over the random runs, and its nominal."""
+    values = m[key][1:]
+    values = values[np.isfinite(values)]
+    if not len(values):
+        return "-", "-", _number(m[key][0], spec)
+    low, mid, high = np.percentile(values, (5, 50, 95))
+    return (format(mid, spec), f"{format(low, spec)} to {format(high, spec)}",
+            _number(m[key][0], spec))
+
+
+def staging_headline(vehicle, study, pct):
+    """Tiles for the separations, the air-start and where what separated came down."""
+    m = study.metrics
+    rows = []
+    for k in range(1, vehicle.n_stages):
+        name = vehicle.rocket.stages[k].label
+        never = int(np.sum(~np.isfinite(m[f"sep_time_{k}"][1:])))
+        if never == len(m[f"sep_time_{k}"]) - 1:
+            rows.append((f"Separation of {name}", "never", "in any run"))
+            continue
+        rows.append((f"Separation of {name}, median", f"{pct(f'sep_time_{k}', 50):.2f} s",
+                     f"at {pct(f'sep_altitude_{k}', 50):.0f} m and {pct(f'sep_speed_{k}', 50):.0f} m/s; "
+                     f"never in {never} runs"))
+    if "airstart_tilt" in m:
+        not_lit = 100 * np.mean(m["airstart_not_lit"][1:] > 0)
+        held = 100 * np.mean(m["airstart_held"][1:] > 0)
+        limit = study.settings.airstart_max_tilt
+        rows.append(("Tilt when the air-start is due, 95th percentile",
+                     f"{pct('airstart_tilt', 95):.1f} deg",
+                     f"nominal {_number(m['airstart_tilt'][0], '.1f')} deg; a motor failed to light in "
+                     f"{not_lit:.0f} % of runs"
+                     + (f"; held off by the {limit:g} deg limit in {held:.0f} %" if limit > 0 else "")))
+    for k in range(1, vehicle.n_stages):
+        key = f"drop_distance_{k}"
+        if key in m and np.isfinite(m[key][1:]).any():
+            name = vehicle.rocket.stages[k].label
+            rows.append((f"{name} landing distance, 95th percentile", f"{pct(key, 95):.0f} m",
+                         f"farthest {np.nanmax(m[key][1:]):.0f} m, nominal "
+                         f"{_number(m[key][0], '.0f')} m; hits the ground at "
+                         f"{pct(f'drop_rate_{k}', 50):.1f} m/s, median"))
+    return rows
+
+
+def staging_rows(vehicle, study):
+    """What happened at each separation and at the air-start: median, 5th-95th, nominal."""
+    m = study.metrics
+    rows = []
+    for k in range(1, vehicle.n_stages):
+        name = vehicle.rocket.stages[k].label
+        for key, label, spec in ((f"sep_time_{k}", "time since first ignition (s)", ".2f"),
+                                 (f"sep_altitude_{k}", "altitude (m)", ".0f"),
+                                 (f"sep_speed_{k}", "speed (m/s)", ".1f"),
+                                 (f"sep_tilt_{k}", "tilt from vertical (deg)", ".1f")):
+            rows.append((f"{name} separates: {label}", *_quantiles(m, key, spec)))
+    if "airstart_tilt" in m:
+        for key, label, spec in (("airstart_tilt", "tilt from vertical (deg)", ".1f"),
+                                 ("airstart_speed", "speed (m/s)", ".1f"),
+                                 ("airstart_altitude", "altitude (m)", ".0f")):
+            rows.append((f"Air-start motor due to light: {label}", *_quantiles(m, key, spec)))
+    return rows
+
+
+def staging_outcome_rows(vehicle, study):
+    """How often the air-start went wrong, and what it cost in apogee."""
+    m = study.metrics
+    runs = slice(1, None)
+    rows = []
+    if "airstart_tilt" in m:
+        failed = m["airstart_not_lit"][runs] > 0
+        held = m["airstart_held"][runs] > 0
+        good = ~failed & ~held
+        rows.append(("Air-started motors that all lit", f"{100 * good.mean():.0f} %", ""))
+        rows.append(("A motor did not light, or never got the signal", f"{100 * failed.mean():.0f} %",
+                     "chance of failing, and a failed or held motor stops what waits for it"))
+        rows.append(("A motor was held off by the tilt limit", f"{100 * held.mean():.0f} %",
+                     "no limit set" if study.settings.airstart_max_tilt <= 0
+                     else f"limit {study.settings.airstart_max_tilt:g} deg"))
+        apogee = m["apogee"][runs]
+        for label, mask in (("all lit", good), ("not all lit or held", ~good)):
+            if mask.any():
+                rows.append((f"Apogee, median, air-start {label}", f"{np.median(apogee[mask]):.0f} m",
+                             f"{int(mask.sum())} runs"))
+    for k in range(1, vehicle.n_stages):
+        never = int(np.sum(~np.isfinite(m[f"sep_time_{k}"][runs])))
+        rows.append((f"{vehicle.rocket.stages[k].label} never separated", f"{never} runs",
+                     f"{vehicle.rocket.stages[k].separation}"))
+    return rows
+
+
+def dropped_rows(vehicle, study):
+    """Where each stage that left came down."""
+    m = study.metrics
+    rows = []
+    for k in range(1, vehicle.n_stages):
+        key = f"drop_distance_{k}"
+        if key not in m:
+            continue
+        values = m[key][1:]
+        landed = np.isfinite(values)
+        if not landed.any():
+            rows.append((vehicle.rocket.stages[k].label, "never landed", "", "", "", ""))
+            continue
+        rates = m[f"drop_rate_{k}"][1:]
+        opened = np.zeros(len(values), bool)
+        for j, device in enumerate(vehicle.rocket.recovery):
+            if device.stage >= k:
+                opened |= np.isfinite(m[f"deploy_time_{j + 1}"][1:])
+        rows.append((vehicle.rocket.stages[k].label,
+                     f"{100 * landed.mean():.0f} %",
+                     f"{np.median(values[landed]):.0f} / {np.percentile(values[landed], 95):.0f} / "
+                     f"{values[landed].max():.0f}",
+                     f"{np.nanmedian(m[f'drop_apogee_{k}'][1:]):.0f}",
+                     f"{np.median(rates[landed]):.1f}",
+                     f"{100 * opened[landed].mean():.0f} %"))
+    return rows
+
+
+def staging_section(parts, section, vehicle, study):
+    """Separations, air-starts and the stages that were dropped."""
+    s = study.settings
+    air_sigma = s.ignition_sigma if s.airstart_sigma is None else s.airstart_sigma
+    air_fail = s.fail_prob if s.airstart_fail is None else s.airstart_fail
+    parts.append(
+        "<h2>Staging and air-starts</h2><p>A motor that waits for another stage lights its "
+        "ignition delay after that stage's burnout or ejection charge, in each run's own time, "
+        "so a longer burn there is a later light here. A stage's burnout is when its last motor "
+        "finishes and its ejection charge is the first to fire. If the motors it waits for never "
+        "burn out (they failed, or were held off), it does not light and the stage below does "
+        f"not separate on ignition. Air-start delay scatter: {air_sigma * 1000:g} ms "
+        f"({s.ignition_dist}); chance it fails to light: {100 * air_fail:g} %; separation delay "
+        f"scatter: {s.separation_sigma * 1000:g} ms.</p><div class=scroll>"
+        + _table(staging_rows(vehicle, study), ["", "median", "5th to 95th percentile", "nominal"])
+        + "</div><br><div class=scroll>"
+        + _table(staging_outcome_rows(vehicle, study), ["", "", ""]) + "</div>")
+    rows = dropped_rows(vehicle, study)
+    if rows:
+        parts.append("<p>A stage that separates is flown as a point mass: nose first with the "
+                     "drag it has on its own until it reaches its apogee (at once, tumbling, if it "
+                     "is not stable alone), and tumbling after that unless a parachute or streamer "
+                     "opens. Its drag when tumbling is an estimate.</p><div class=scroll>"
+                     + _table(rows, ["stage", "landed in the study", "landing distance from the "
+                                     "pad, median / p95 / max (m)", "highest point, median (m)",
+                                     "speed at landing, median (m/s)", "under a parachute or "
+                                     "streamer"]) + "</div>")
+    else:
+        parts.append("<p>The descent was not flown, so the stages that separated are not "
+                     "followed to the ground.</p>")
 
 
 def recovery_section(parts, section, vehicle, study):
@@ -1172,7 +1354,9 @@ def recovery_section(parts, section, vehicle, study):
         figures.append(("ejection_timing", figure_ejection(vehicle, study)))
     section("Descent", "Altitude and descent rate from launch to landing. Dotted lines mark "
             "when the nominal run's devices open.", *figures)
-    section("Landing positions", "", ("landing_map", figure_landing_map(study)), small=True)
+    section("Landing positions", "",
+            ("landing_map", figure_landing_map(study, labels=[s.label for s in vehicle.rocket.stages[1:]])),
+            small=True)
     compared = openrocket_rows(vehicle, study)
     if compared:
         parts.append("<h2>OpenRocket's saved simulation</h2><p>The flight OpenRocket saved in the "
@@ -1243,6 +1427,7 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
         return notes
 
     boost, ascent = data.boost_end, float(data.times[-1])
+    m_ = study.metrics
     info, motors = rocket_rows(vehicle)
     section("The rocket", "Check that the geometry, mass, centre of gravity and motor positions "
             "match your design.", ("layout", figure_layout(vehicle)))
@@ -1278,6 +1463,8 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
     section("Sensitivity", "Rank correlation shows which random input moves which result.",
             ("sensitivity", figure_sensitivity(study)))
     section("Apogee positions", "", ("apogee_map", figure_apogee_map(study)), small=True)
+    if "sep_time_1" in m_ or "airstart_tilt" in m_:
+        staging_section(parts, section, vehicle, study)
     if vehicle.rocket.recovery:
         recovery_section(parts, section, vehicle, study)
     if variants:
@@ -1320,9 +1507,9 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
                  "does not change with speed, the atmosphere stops changing above 85 km, and heating "
                  f"and fin flutter are not modelled. {WEATHER_LIMITS[model_name(s)]} "
                  + (RECOVERY_LIMITS if s.descent else "")
-                 + "Rigid rocket; no staging, "
-                 + ("" if s.descent else "recovery, ") + "pods or side boosters; the "
-                 "launch rail is perfectly stiff and frictionless and holds the rocket completely "
+                 + ("Rigid rocket; " + (STAGING_LIMITS if vehicle.n_stages > 1 else "")
+                    + "no " + ("" if s.descent else "recovery, ") + "pods or side boosters; the ")
+                 + "launch rail is perfectly stiff and frictionless and holds the rocket completely "
                  "until the aft-most lug or button leaves it (the small pivoting possible with two "
                  "rail buttons after the front one leaves is ignored). Use the results to compare "
                  "scenarios and spot risk; see the safety notice at the top of this report.</p>")

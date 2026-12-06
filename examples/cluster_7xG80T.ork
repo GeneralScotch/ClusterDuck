@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<openrocket version="1.9" creator="ClusterDuck stress test generator">
+  <rocket>
+    <name>Example: 7 x G80T cluster</name>
+    <motorconfiguration configid="e54334d0-108c-5c50-a595-a9a24710dcea" default="true">
+      <name>7 x G80T</name>
+    </motorconfiguration>
+    <referencetype>maximum</referencetype>
+    <subcomponents>
+<stage>
+  <name>Sustainer</name>
+  
+  <subcomponents>
+<nosecone>
+  <name>Nose cone</name>
+  <material type="bulk" density="1050.0">Polystyrene</material>
+  <finish>smooth</finish>
+  <length>0.4</length>
+  <thickness>0.002</thickness>
+  <shape>ogive</shape>
+  <shapeparameter>1.0</shapeparameter>
+  <aftradius>0.0508</aftradius>
+  <aftshoulderradius>0.048299999999999996</aftshoulderradius>
+  <aftshoulderlength>0.1016</aftshoulderlength>
+  <aftshoulderthickness>0.002</aftshoulderthickness>
+  <aftshouldercapped>true</aftshouldercapped>
+</nosecone>
+<bodytube>
+  <name>Airframe 4 inch</name>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <finish>smooth</finish>
+  <length>1.0</length>
+  <thickness>0.0015</thickness>
+  <radius>0.0508</radius>
+  
+  <subcomponents>
+<trapezoidfinset>
+  <name>Fins</name>
+  <fincount>4</fincount>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <finish>smooth</finish>
+  <thickness>0.003</thickness>
+  <crosssection>airfoil</crosssection>
+  <rootchord>0.2</rootchord>
+  <tipchord>0.1</tipchord>
+  <sweeplength>0.1</sweeplength>
+  <height>0.11</height>
+</trapezoidfinset>
+<masscomponent>
+  <name>Payload</name>
+  <axialoffset method="top">0.05</axialoffset>
+  <packedlength>0.15</packedlength>
+  <packedradius>0.035</packedradius>
+  <mass>0.5</mass>
+</masscomponent>
+<masscomponent>
+  <name>Recovery</name>
+  <axialoffset method="top">0.3</axialoffset>
+  <packedlength>0.15</packedlength>
+  <packedradius>0.04</packedradius>
+  <mass>0.3</mass>
+</masscomponent>
+<innertube>
+  <name>Motor cluster (6-star)</name>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <length>0.144</length>
+  <outerradius>0.0158</outerradius>
+  <thickness>0.0008</thickness>
+  <radialposition>0.0</radialposition>
+  <radialdirection>0.0</radialdirection>
+  <clusterconfiguration>6-star</clusterconfiguration><clusterscale>1.04</clusterscale><clusterrotation>0.0</clusterrotation>
+  <motormount>
+  <ignitionevent>automatic</ignitionevent>
+  <ignitiondelay>0.0</ignitiondelay>
+  <overhang>0.005</overhang>
+  <motor configid="e54334d0-108c-5c50-a595-a9a24710dcea">
+    <type>single</type>
+    <manufacturer>AeroTech</manufacturer>
+    <designation>G80T</designation>
+    <diameter>0.029</diameter>
+    <length>0.124</length>
+    <delay>14.0</delay>
+  </motor>
+</motormount>
+</innertube>
+<centeringring>
+  <name>Centering ring 1</name>
+  <axialoffset method="bottom">-0.005</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 2</name>
+  <axialoffset method="bottom">-0.072</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 3</name>
+  <axialoffset method="bottom">-0.13399999999999998</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<railbutton>
+  <name>Forward rail button</name>
+  <axialoffset method="top">0.35</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.016</outerdiameter>
+  <height>0.012</height>
+</railbutton>
+<railbutton>
+  <name>Aft rail button</name>
+  <axialoffset method="bottom">-0.03</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.016</outerdiameter>
+  <height>0.012</height>
+</railbutton>
+<parachute>
+  <name>Parachute 1.5 m</name>
+  <axialoffset method="top">0.4</axialoffset>
+  
+  <packedlength>0.08</packedlength>
+  <packedradius>0.02</packedradius>
+  <cd>auto</cd>
+  <material type="surface" density="0.067">Ripstop nylon</material>
+  <deployevent>ejection</deployevent>
+  <deployaltitude>200.0</deployaltitude>
+  <deploydelay>0.0</deploydelay>
+  <diameter>1.5</diameter>
+  <linecount>8</linecount>
+  <linelength>1.5</linelength>
+  <linematerial type="line" density="0.0018">Nylon cord</linematerial>
+</parachute>
+  </subcomponents>
+</bodytube>
+  </subcomponents>
+</stage>
+    </subcomponents>
+  </rocket>
+  <simulations/>
+</openrocket>

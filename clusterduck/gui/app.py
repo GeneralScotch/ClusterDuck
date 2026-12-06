@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import sys
 import tkinter as tk
 import traceback
-from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+import webbrowser
+from tkinter import filedialog, messagebox, ttk
 
-from .. import safety
-from . import jobs
+from .. import helptext, safety
+from . import jobs, prefs, recent, saved, theme
 from .design_tab import DesignTab
+from .header import Header
+from .help_window import HelpWindow
 from .reports_tab import ReportsTab
 from .safety_dialog import SafetyDialog
 from .simulate_tab import SimulateTab
-from .widgets import MUTED, px
+from .theme import px
+from .tooltip import attach
+from .weather_dialog import WeatherDialog
 
 ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets"))
 
@@ -31,17 +36,27 @@ class App(tk.Tk):
         self.geometry(f"{width}x{height}+{(screen_width - width) // 2}"
                       f"+{max((screen_height - height) // 2 - px(self, 24), 0)}")
         self.minsize(min(px(self, 1100), width), min(px(self, 640), height))
-        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-        ttk.Style(self).configure("Treeview", rowheight=line + px(self, 6))
+        self.dark = tk.BooleanVar(value=bool(prefs.load().get("dark")))
+        theme.apply(self, self.dark.get())
 
         footer = ttk.Frame(self, padding=(8, 0, 8, 4))
         footer.pack(side="bottom", fill="x")
-        ttk.Label(footer, text=safety.SHORT, foreground=MUTED).pack(side="left")
-        link = ttk.Label(footer, text="Safety notice", foreground="#0b5cad", cursor="hand2")
+        ttk.Label(footer, text=safety.SHORT, style="Muted.TLabel").pack(side="left")
+        link = ttk.Label(footer, text="Safety notice", style="Link.TLabel", cursor="hand2")
         link.pack(side="left", padx=(8, 0))
         link.bind("<Button-1>", lambda e: self.show_safety())
+        self.help_window = None
+        help_link = ttk.Label(footer, text="Help (F1)", style="Link.TLabel", cursor="hand2")
+        help_link.pack(side="left", padx=(8, 0))
+        help_link.bind("<Button-1>", lambda e: self.show_help())
+        self.new_link = None
+        if not prefs.load().get("help_seen"):
+            self.new_link = ttk.Label(footer, text="New here? Getting started",
+                                      style="Link.TLabel", cursor="hand2")
+            self.new_link.pack(side="left", padx=(8, 0))
+            self.new_link.bind("<Button-1>", lambda e: self.show_help("start"))
 
-        self.design = self.simulate = self.reports = None
+        self.design = self.simulate = self.reports = self.header = None
         self.tabs = ttk.Notebook(self, padding=4)
         self.tabs.pack(fill="both", expand=True)
         self.design = DesignTab(self.tabs, self)
@@ -51,7 +66,14 @@ class App(tk.Tk):
         self.tabs.add(self.simulate, text="  2  Simulate  ")
         self.tabs.add(self.reports, text="  3  Reports  ")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
-        self.bind_all("<Control-o>", lambda e: (self.show_design(), self.design.browse()))
+        self.header = Header(self)
+        self.header.pack(side="top", fill="x", before=self.tabs)
+        ttk.Separator(self).pack(side="top", fill="x", before=self.tabs)
+        self._build_menu(before=self.header)
+        self._bind_shortcuts()
+        # the wheel scrolls the settings; it must not change a list passed over on the way
+        self.unbind_class("TCombobox", "<MouseWheel>")
+        theme.repaint(self)
         self.protocol("WM_DELETE_WINDOW", self.close)
         if not safety.acknowledged():
             self.after(200, self.show_safety, True)
@@ -67,12 +89,21 @@ class App(tk.Tk):
     def design_changed(self):
         if self.simulate:
             self.simulate.design_changed()
+        self.state_changed()
+
+    def state_changed(self):
+        """The design, a setting that affects it, or the running job changed."""
+        if self.header:
+            self.header.refresh()
 
     def show_design(self):
         self.tabs.select(self.design)
 
     def show_simulation(self):
         self.tabs.select(self.simulate)
+
+    def show_reports(self):
+        self.tabs.select(self.reports)
 
     def show_report(self, path):
         self.reports.refresh()
@@ -86,9 +117,265 @@ class App(tk.Tk):
         elif self.tabs.select() == str(self.reports):
             self.reports.refresh()
 
+    def help_topic(self):
+        """The help page for what the user is looking at: the open window, else the tab."""
+        grab = self.grab_current()
+        if isinstance(grab, WeatherDialog):
+            return "weather"
+        tab = self.tabs.select()
+        for name, page in (("design", self.design), ("simulate", self.simulate),
+                           ("reports", self.reports)):
+            if tab == str(page):
+                return helptext.TAB_TOPICS[name]
+        return "start"
+
+    def show_help(self, topic=None, anchor=""):
+        """Open the Help window (or bring it forward) at a topic; none means this tab's."""
+        if topic is None:
+            topic = self.help_topic()
+        if self.new_link is not None:
+            self.new_link.destroy()
+            self.new_link = None
+        prefs.save(help_seen=True)
+        window = self.help_window
+        if window is not None and window.winfo_exists():
+            window.show(topic, anchor)
+        else:
+            window = self.help_window = HelpWindow(self, topic)
+            if anchor:
+                window.show(topic, anchor, remember=False)
+        window.deiconify()
+        window.lift()
+        window.focus_set()
+        return window
+
+    def show_about(self):
+        from .. import __version__
+        messagebox.showinfo(
+            "About ClusterDuck",
+            f"ClusterDuck {__version__}\nMonte Carlo analysis of clustered rocket motors from "
+            f"OpenRocket designs.\n\nMIT licence, with no warranty. {safety.SHORT}", parent=self)
+
     def show_safety(self, first=False):
         """The safety notice; the first time, the window cannot be used until it is accepted."""
         return SafetyDialog(self, first=first)
+
+    # --- menu and shortcuts ------------------------------------------------
+
+    def _build_menu(self, before):
+        """A menu bar of our own: the system's cannot be made dark."""
+        bar = ttk.Frame(self)
+        bar.pack(side="top", fill="x", before=before)
+        self.menus = {}
+
+        def add(label, menu):
+            button = ttk.Menubutton(bar, text=label, menu=menu, style="Bar.TMenubutton",
+                                    underline=0)
+            button.pack(side="left")
+            self.menus[label] = menu
+
+            def post():
+                menu.tk_popup(button.winfo_rootx(),
+                              button.winfo_rooty() + button.winfo_height())
+
+            post = self._when_free(post)
+            self.bind_all(f"<Alt-{label[0].lower()}>", lambda e: post())
+
+        self.file_menu = files = tk.Menu(self, tearoff=False, postcommand=self._set_file_menu)
+        files.add_command(label="Open design…", accelerator="Ctrl+O",
+                          command=self._when_free(self.open_design))
+        files.add_command(label="Find on this computer…",
+                          command=self._when_free(self.find_design))
+        files.add_command(label="Open example…", command=self._when_free(self.design.open_example))
+        self.recent_menu = tk.Menu(files, tearoff=False, postcommand=self.fill_recent)
+        files.add_cascade(label="Open recent", menu=self.recent_menu)
+        files.add_separator()
+        files.add_command(label="Load simulation…", accelerator="Ctrl+L",
+                          command=self._when_free(self.load_simulation))
+        files.add_command(label="Save simulation…", accelerator="Ctrl+S",
+                          command=self._when_free(self.save_simulation))
+        files.add_separator()
+        files.add_command(label="Load settings…", command=self._when_free(self.load_settings))
+        files.add_command(label="Save settings…", command=self._when_free(self.save_settings))
+        files.add_separator()
+        files.add_command(label="Quit", command=self.close)
+        add("File", files)
+
+        view = tk.Menu(self, tearoff=False)
+        pages = (("Design", self.show_design), ("Simulate", self.show_simulation),
+                 ("Reports", self.show_reports))
+        for number, (label, action) in enumerate(pages, start=1):
+            view.add_command(label=label, accelerator=f"Ctrl+{number}",
+                             command=self._when_free(action))
+        view.add_separator()
+        view.add_checkbutton(label="Dark mode", accelerator="Ctrl+D", variable=self.dark,
+                             command=self.dark_changed)
+        add("View", view)
+
+        self.run_menu = run = tk.Menu(self, tearoff=False, postcommand=self._set_run_menu)
+        run.add_command(label="Run simulation", accelerator="Ctrl+R",
+                        command=self._when_free(self.run_simulation))
+        run.add_command(label="Cancel run", command=self._when_free(self.simulate.cancel))
+        run.add_separator()
+        run.add_command(label="Reset settings", command=self._when_free(self.simulate.reset))
+        add("Run", run)
+
+        helps = tk.Menu(self, tearoff=False)
+        helps.add_command(label="Help contents", accelerator="F1", command=self.show_help)
+        helps.add_command(label="Getting started", command=lambda: self.show_help("start"))
+        helps.add_command(label="Keyboard shortcuts", command=lambda: self.show_help("keys"))
+        helps.add_separator()
+        helps.add_command(label="Read me", command=self.open_readme)
+        helps.add_command(label="Safety notice", command=self._when_free(self.show_safety))
+        helps.add_command(label="About ClusterDuck", command=self._when_free(self.show_about))
+        add("Help", helps)
+
+    def _bind_shortcuts(self):
+        keys = {"<Control-o>": self.open_design, "<Control-r>": self.run_simulation,
+                "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
+                "<Control-Key-1>": self.show_design, "<Control-Key-2>": self.show_simulation,
+                "<Control-Key-3>": self.show_reports, "<Control-d>": self.toggle_dark}
+        self.bind_all("<F1>", lambda e: self.show_help())
+        for key, action in keys.items():
+            action = self._when_free(action)
+            self.bind_all(key, lambda e, action=action: action())
+        for key, by in (("<Left>", -1), ("<Right>", 1)):
+            self.bind_all(key, lambda e, by=by: self._arrow(by, e.widget))
+
+    def _arrow(self, by, widget):
+        if self.grab_current() is None and self.tabs.select() == str(self.reports):
+            self.reports.arrow(by, widget)
+
+    def toggle_dark(self):
+        self.dark.set(not self.dark.get())
+        self.dark_changed()
+
+    def dark_changed(self):
+        """Redraw in the mode now ticked, and remember it."""
+        theme.apply(self, self.dark.get())
+        prefs.save(dark=self.dark.get())
+
+    def _when_free(self, action):
+        """Do nothing while a window that must be answered first is open."""
+        def run():
+            if self.grab_current() is None:
+                action()
+        return run
+
+    def fill_recent(self):
+        self.recent_menu.delete(0, "end")
+        paths = recent.designs()
+        for path in paths:
+            self.recent_menu.add_command(
+                label=f"{os.path.basename(path)}    {os.path.dirname(path)}",
+                command=self._when_free(lambda path=path: self.design.import_design(path)))
+        if not paths:
+            self.recent_menu.add_command(label="(none yet)", state="disabled")
+
+    def _set_run_menu(self):
+        running = self.simulate.job is not None
+        ready = self.design.vehicle is not None and not running
+        self.run_menu.entryconfigure("Run simulation", state="normal" if ready else "disabled")
+        self.run_menu.entryconfigure("Cancel run", state="normal" if running else "disabled")
+
+    def _set_file_menu(self):
+        state = "normal" if self.design.path else "disabled"
+        self.file_menu.entryconfigure("Save simulation…", state=state)
+
+    # --- saved settings and simulations ------------------------------------
+
+    def _ask_path(self, save, kind, extension):
+        os.makedirs(saved.FOLDER, exist_ok=True)
+        types = [(f"ClusterDuck {kind}", f"*{extension}"), ("All files", "*.*")]
+        if save:
+            stem = os.path.splitext(os.path.basename(self.design.path or ""))[0]
+            return filedialog.asksaveasfilename(
+                parent=self, title=f"Save {kind}", initialdir=saved.FOLDER, filetypes=types,
+                defaultextension=extension, initialfile=stem + extension if stem else "")
+        return filedialog.askopenfilename(parent=self, title=f"Load {kind}",
+                                          initialdir=saved.FOLDER, filetypes=types)
+
+    def save_settings(self):
+        path = self._ask_path(True, "settings", saved.SETTINGS_EXT)
+        if path:
+            try:
+                saved.write_settings(path, self.simulate.values())
+            except OSError as exc:
+                messagebox.showerror("Could not save the settings", str(exc), parent=self)
+
+    def load_settings(self):
+        """Settings only: the design stays as it is."""
+        path = self._ask_path(False, "settings", saved.SETTINGS_EXT)
+        if not path:
+            return
+        try:
+            settings = saved.read_settings(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not load the settings", str(exc), parent=self)
+            return
+        self._loaded(self.simulate.apply(settings), os.path.basename(path))
+        self.design.reload_if_changed()  # rocket overrides may differ
+
+    def save_simulation(self):
+        """The settings with a copy of the design and its own thrust curves."""
+        if not self.design.path:
+            messagebox.showinfo("No design", "Import a design first.", parent=self)
+            return
+        path = self._ask_path(True, "simulation", saved.SIMULATION_EXT)
+        if path:
+            try:
+                saved.write_simulation(path, self.form(), self.design.path,
+                                       self.design.motor_paths)
+            except OSError as exc:
+                messagebox.showerror("Could not save the simulation", str(exc), parent=self)
+
+    def load_simulation(self):
+        path = self._ask_path(False, "simulation", saved.SIMULATION_EXT)
+        if path:
+            self.open_simulation(path)
+
+    def open_simulation(self, path):
+        try:
+            design, settings, choices, _ = saved.open_simulation(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not load the simulation", str(exc), parent=self)
+            return
+        self.simulate.apply(settings)  # overrides first, so the design is read with them
+        self.design.import_design(design)
+        notes = [self.design.set_choices(choices)]
+        self.design.reload_if_changed()
+        notes += self.simulate.apply(settings)  # again: motors forced to fail need the design
+        self._loaded([n for n in notes if n], os.path.basename(path))
+
+    def _loaded(self, notes, name):
+        if notes:
+            messagebox.showwarning("Some settings were not used",
+                                   f"{name}\n\n" + "\n".join(f"•  {n}" for n in notes),
+                                   parent=self)
+
+    def open_design(self):
+        self.show_design()
+        self.design.browse()
+
+    def find_design(self):
+        self.show_design()
+        self.design.find()
+
+    def run_simulation(self):
+        """Run from anywhere: the Simulate tab shows how it is going."""
+        if self.simulate.job is None:
+            self.show_simulation()
+            self.simulate.run()
+
+    def open_readme(self):
+        path = os.path.join(jobs.ROOT, "README.md")
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)
+            else:
+                webbrowser.open(pathlib.Path(path).as_uri())
+        except OSError as exc:
+            messagebox.showerror("Could not open the read me", f"{path}\n{exc}", parent=self)
 
     # --- housekeeping ------------------------------------------------------
 
@@ -146,7 +433,10 @@ def main(argv=None):
     _sharp_text()
     _own_taskbar_button()
     app = App()
-    if argv and os.path.isfile(argv[0]):  # a design dropped onto the launcher
-        app.after(100, app.design.import_design, argv[0])
+    if argv and os.path.isfile(argv[0]):  # a design or simulation dropped onto the launcher
+        if argv[0].lower().endswith(saved.SIMULATION_EXT):
+            app.after(100, app.open_simulation, argv[0])
+        else:
+            app.after(100, app.design.import_design, argv[0])
     app.mainloop()
     return 0

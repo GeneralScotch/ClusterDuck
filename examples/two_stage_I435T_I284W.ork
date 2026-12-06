@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<openrocket version="1.9" creator="ClusterDuck stress test generator">
+  <rocket>
+    <name>Example: two stage (I435T to I284W)</name>
+    <motorconfiguration configid="4faf2406-013a-53c5-8b72-fb88b0706b6f" default="true">
+      <name>I435T / I284W</name>
+    </motorconfiguration>
+    <referencetype>maximum</referencetype>
+    <subcomponents>
+<stage>
+  <name>Sustainer</name>
+  
+  <subcomponents>
+<nosecone>
+  <name>Nose cone</name>
+  <material type="bulk" density="1050.0">Polystyrene</material>
+  <finish>smooth</finish>
+  <length>0.28</length>
+  <thickness>0.002</thickness>
+  <shape>ogive</shape>
+  <shapeparameter>1.0</shapeparameter>
+  <aftradius>0.033</aftradius>
+  <aftshoulderradius>0.0305</aftshoulderradius>
+  <aftshoulderlength>0.066</aftshoulderlength>
+  <aftshoulderthickness>0.002</aftshoulderthickness>
+  <aftshouldercapped>true</aftshouldercapped>
+</nosecone>
+<bodytube>
+  <name>Sustainer airframe</name>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <finish>smooth</finish>
+  <length>0.8</length>
+  <thickness>0.0013</thickness>
+  <radius>0.033</radius>
+  
+  <subcomponents>
+<trapezoidfinset>
+  <name>Fins</name>
+  <fincount>3</fincount>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <finish>smooth</finish>
+  <thickness>0.003</thickness>
+  <crosssection>airfoil</crosssection>
+  <rootchord>0.12</rootchord>
+  <tipchord>0.06</tipchord>
+  <sweeplength>0.06</sweeplength>
+  <height>0.06</height>
+</trapezoidfinset>
+<masscomponent>
+  <name>Payload</name>
+  <axialoffset method="top">0.02</axialoffset>
+  <packedlength>0.1</packedlength>
+  <packedradius>0.02</packedradius>
+  <mass>0.15</mass>
+</masscomponent>
+<masscomponent>
+  <name>Recovery</name>
+  <axialoffset method="top">0.15</axialoffset>
+  <packedlength>0.1</packedlength>
+  <packedradius>0.02</packedradius>
+  <mass>0.1</mass>
+</masscomponent>
+<innertube>
+  <name>Sustainer mount</name>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <length>0.318</length>
+  <outerradius>0.0203</outerradius>
+  <thickness>0.0008</thickness>
+  <radialposition>0.0</radialposition>
+  <radialdirection>0.0</radialdirection>
+  
+  <motormount>
+  <ignitionevent>automatic</ignitionevent>
+  <ignitiondelay>0.0</ignitiondelay>
+  <overhang>0.005</overhang>
+  <motor configid="4faf2406-013a-53c5-8b72-fb88b0706b6f">
+    <type>reload</type>
+    <manufacturer>AeroTech</manufacturer>
+    <designation>I284W</designation>
+    <diameter>0.038</diameter>
+    <length>0.298</length>
+    <delay>14.5</delay>
+  </motor>
+</motormount>
+</innertube>
+<centeringring>
+  <name>Centering ring 1</name>
+  <axialoffset method="bottom">-0.005</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 2</name>
+  <axialoffset method="bottom">-0.159</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 3</name>
+  <axialoffset method="bottom">-0.308</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<railbutton>
+  <name>Forward rail button</name>
+  <axialoffset method="top">0.27999999999999997</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.01</outerdiameter>
+  <height>0.0075</height>
+</railbutton>
+<railbutton>
+  <name>Aft rail button</name>
+  <axialoffset method="bottom">-0.03</axialoffset>
+  <radialdirection>45.0</radialdirection>
+  <outerdiameter>0.01</outerdiameter>
+  <height>0.0075</height>
+</railbutton>
+<parachute>
+  <name>Parachute 0.9 m</name>
+  <axialoffset method="top">0.32</axialoffset>
+  
+  <packedlength>0.08</packedlength>
+  <packedradius>0.02</packedradius>
+  <cd>auto</cd>
+  <material type="surface" density="0.067">Ripstop nylon</material>
+  <deployevent>ejection</deployevent>
+  <deployaltitude>200.0</deployaltitude>
+  <deploydelay>0.0</deploydelay>
+  <diameter>0.9</diameter>
+  <linecount>8</linecount>
+  <linelength>0.9</linelength>
+  <linematerial type="line" density="0.0018">Nylon cord</linematerial>
+</parachute>
+  </subcomponents>
+</bodytube>
+  </subcomponents>
+</stage>
+<stage>
+  <name>Booster</name>
+  <separationevent>upperignition</separationevent><separationdelay>0.0</separationdelay>
+  <subcomponents>
+<bodytube>
+  <name>Booster airframe</name>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <finish>smooth</finish>
+  <length>0.4</length>
+  <thickness>0.0013</thickness>
+  <radius>0.033</radius>
+  
+  <subcomponents>
+<trapezoidfinset>
+  <name>Fins</name>
+  <fincount>3</fincount>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <finish>smooth</finish>
+  <thickness>0.003</thickness>
+  <crosssection>airfoil</crosssection>
+  <rootchord>0.15</rootchord>
+  <tipchord>0.07</tipchord>
+  <sweeplength>0.07</sweeplength>
+  <height>0.075</height>
+</trapezoidfinset>
+<innertube>
+  <name>Booster mount</name>
+  <axialoffset method="bottom">0.0</axialoffset>
+  <material type="bulk" density="680.0">Cardboard</material>
+  <length>0.318</length>
+  <outerradius>0.0203</outerradius>
+  <thickness>0.0008</thickness>
+  <radialposition>0.0</radialposition>
+  <radialdirection>0.0</radialdirection>
+  
+  <motormount>
+  <ignitionevent>automatic</ignitionevent>
+  <ignitiondelay>0.0</ignitiondelay>
+  <overhang>0.005</overhang>
+  <motor configid="4faf2406-013a-53c5-8b72-fb88b0706b6f">
+    <type>reload</type>
+    <manufacturer>AeroTech</manufacturer>
+    <designation>I435T</designation>
+    <diameter>0.038</diameter>
+    <length>0.298</length>
+    <delay>0.0</delay>
+  </motor>
+</motormount>
+</innertube>
+<centeringring>
+  <name>Centering ring 1</name>
+  <axialoffset method="bottom">-0.005</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 2</name>
+  <axialoffset method="bottom">-0.159</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<centeringring>
+  <name>Centering ring 3</name>
+  <axialoffset method="bottom">-0.308</axialoffset>
+  <material type="bulk" density="630.0">Plywood (birch)</material>
+  <length>0.005</length>
+</centeringring>
+<parachute>
+  <name>Booster parachute 0.6 m</name>
+  <axialoffset method="top">0.05</axialoffset>
+  
+  <packedlength>0.08</packedlength>
+  <packedradius>0.02</packedradius>
+  <cd>auto</cd>
+  <material type="surface" density="0.067">Ripstop nylon</material>
+  <deployevent>apogee</deployevent>
+  <deployaltitude>200.0</deployaltitude>
+  <deploydelay>0.0</deploydelay>
+  <diameter>0.6</diameter>
+  <linecount>8</linecount>
+  <linelength>0.6</linelength>
+  <linematerial type="line" density="0.0018">Nylon cord</linematerial>
+</parachute>
+  </subcomponents>
+</bodytube>
+  </subcomponents>
+</stage>
+    </subcomponents>
+  </rocket>
+  <simulations/>
+</openrocket>

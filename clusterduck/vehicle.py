@@ -2,7 +2,9 @@
 
 Normal forces follow Barrowman (slender body theory for nose and transitions,
 Diederich's formula for fins) with an added body crossflow term that grows with
-angle of attack. Drag is a component build-up and is only an estimate. The Mach
+angle of attack. Fin-body interference is NACA Report 1307's for trapezoidal fins on a
+body tube (naca1307.py), the classical factor otherwise. Drag is a component build-up and
+is only an estimate. The Mach
 number dependence of the fins and of drag is in aero.py.
 """
 
@@ -12,11 +14,17 @@ import math
 
 import numpy as np
 
-from . import aero
-from .rocket import combine
+from . import aero, naca1307
+from .rocket import Stage, combine
 
 CROSSFLOW_K = 1.1  # Galejs body lift coefficient
 FIN_NUMBER_FACTOR = {5: 0.948, 6: 0.913, 7: 0.854, 8: 0.810}
+# A stage that has separated tumbles: drag area from its fins and its body, in the manner of
+# OpenRocket's tumble model (drag coefficients of a flat fin and of a tube, and how well n fins
+# present themselves to the flow). An estimate: nothing here has been measured.
+TUMBLE_CD_FIN, TUMBLE_CD_BODY = 1.42, 0.56
+TUMBLE_FIN_EFFECT = {1: 0.5, 2: 1.41, 3: 1.81, 4: 1.73, 5: 1.9, 6: 1.85}
+FRONT_FACE_CD = 1.1  # the open, flat front of a stage that has lost the stage above it
 SIN_STALL = math.sin(math.radians(20))
 
 
@@ -25,8 +33,27 @@ def fin_stall(sin_alpha):
     return (1 + (np.abs(sin_alpha) / SIN_STALL) ** 4) ** -0.25
 
 
+def _afterbody_end(fins, segments):
+    """End of the straight body tube behind a fin set: its own tube and any flush tubes of the
+    same radius after it. None when the fins are not on a body tube."""
+    parent = fins.parent
+    index = next((i for i, seg in enumerate(segments) if seg is parent), None)
+    if index is None or parent.kind != "bodytube":
+        return None
+    radius = parent.aft_radius
+    end = parent.x + parent.length
+    for seg in segments[index + 1:]:
+        if seg.chain != parent.chain:  # a booster or pod beside it is not behind it
+            continue
+        if (seg.kind != "bodytube" or abs(seg.x - end) > 1e-6
+                or abs(seg.fore_radius - radius) > 1e-6 or abs(seg.aft_radius - radius) > 1e-6):
+            break
+        end = seg.x + seg.length
+    return end
+
+
 class _Fin:
-    def __init__(self, fins, ref_area):
+    def __init__(self, fins, ref_area, segments=()):
         n = max(fins.count, 1)
         self.count = n
         self.x_cp = fins.x_cp  # at low speed: a quarter of the way along the mean chord
@@ -51,24 +78,68 @@ class _Fin:
         self.kavg = 0.5 * (self.kyy + self.kzz)
         self.roll_radius = radius + fins.y_mac
         self.cant = fins.cant
+        self.x_root = fins.x_root
+        # NACA 1307 interference for trapezoidal fins on a body tube, as OpenRocket 26.11 has it;
+        # the classical factor above for other fins, and blended in past 10 deg angle of attack.
+        self.naca = None
+        if fins.tip_chord is not None and fins.parent is not None:
+            end = _afterbody_end(fins, segments)
+            geometry = (radius, fins.span, fins.root_chord, fins.tip_chord, fins.sweep_length,
+                        None if end is None else end - fins.x_root, fins.area)
+            if naca1307.Interference.applies(*geometry):
+                self.naca = naca1307.Interference(*geometry)
+
+    def _isolated(self, mach, sin_alpha):
+        return aero.fin_lift_slope(mach, sin_alpha, self.span, self.area, self.cos_mid, self.ref_area)
+
+    def _factor(self, mach, sin_alpha, isolated):
+        """Body interference factor, and the NACA 1307 part of it (K_B(W), position, weight)."""
+        if self.naca is None:
+            return self.interference, None
+        k_body, x_body = self.naca.at(mach, isolated * self.ref_area / self.area)
+        weight = naca1307.angle_weight(sin_alpha)
+        factor = self.interference + weight * (self.naca.k_wb + k_body - self.interference)
+        return factor, (k_body, x_body, weight)
 
     def lift_slope(self, mach, sin_alpha=0.0):
         """Normal force slope of one fin, referred to the body area, with body interference."""
-        return aero.fin_lift_slope(mach, sin_alpha, self.span, self.area, self.cos_mid,
-                                   self.ref_area) * self.interference
+        isolated = self._isolated(mach, sin_alpha)
+        return isolated * self._factor(mach, sin_alpha, isolated)[0]
 
-    def centre(self, mach):
-        """Station of the centre of pressure at each Mach number."""
-        return self.x_cp + (aero.fin_cp_fraction(mach, self.aspect) - 0.25) * self.mac
+    def lift_slopes(self, mach, sin_alpha=0.0):
+        """Normal force slope as lift_slope, and the slope with the classical factor for roll."""
+        isolated = self._isolated(mach, sin_alpha)
+        return isolated * self._factor(mach, sin_alpha, isolated)[0], isolated * self.interference
+
+    def centre(self, mach, sin_alpha=0.0):
+        """Station of the centre of pressure at each Mach number, body carry-over included."""
+        x_fin = self.x_cp + (aero.fin_cp_fraction(mach, self.aspect) - 0.25) * self.mac
+        if self.naca is None:
+            return x_fin
+        factor, naca = self._factor(mach, sin_alpha, self._isolated(mach, sin_alpha))
+        if naca is None:
+            return x_fin
+        k_body, x_body, weight = naca
+        moment = (self.interference * x_fin + weight * (self.naca.k_wb * x_fin
+                  + k_body * (self.x_root + x_body) - self.interference * x_fin))
+        return moment / factor
 
 
 class Vehicle:
-    def __init__(self, rocket, curves, dry_mass=None, dry_cg=None, cd=None, use_saved=True):
+    def __init__(self, rocket, curves, dry_mass=None, dry_cg=None, cd=None, use_saved=True,
+                 stacks=True):
         self.rocket = rocket
         self.curves = curves
         self.warnings = list(rocket.warnings)
         slots = rocket.slots
         self.n_motors = len(slots)
+        self.n_stages = rocket.n_stages
+        self.motor_stage = np.array([s.stage for s in slots], dtype=int)
+        stages = rocket.stages or [Stage("rocket", 0)]
+        # the stage each hangs from (the one above it, or the one a booster is on), and whether
+        # it stands on the pad: a stage waits for the events of the stages that hang from it
+        self.stage_parent = np.array([-1 if s.parent is None else s.parent for s in stages], dtype=int)
+        self.stage_launch = np.array([s.launch for s in stages], dtype=bool)
 
         # motors
         self.y = np.array([s.y for s in slots])
@@ -94,7 +165,7 @@ class Vehicle:
 
         # launch guide: the rocket stands with its lowest point at the bottom of the rail and
         # cannot rotate until the aft-most lug or rail button has passed the top.
-        tail = max([rocket.length, float(self.x_nozzle.max())]
+        tail = max([rocket.length, float(self.x_nozzle.max(initial=0.0))]
                    + [f.x_root + float(f.points[:, 0].max()) for f in rocket.fins])
         self.guide_setback = max(tail - max(rocket.guides), 0.0) if rocket.guides else 0.0
         if not rocket.guides:
@@ -126,7 +197,7 @@ class Vehicle:
                 continue
             self.body_cna.append(2 * (a_aft - a_fore) / self.area)
             self.body_x.append(seg.x + (seg.length * a_aft - seg.volume) / (a_aft - a_fore))
-        self.fins = [_Fin(f, self.area) for f in rocket.fins]
+        self.fins = [_Fin(f, self.area, rocket.segments) for f in rocket.fins]
         if not self.fins:
             self.warnings.append("the design has no fins on the body; expect it to be unstable")
         if any(f.count < 3 for f in rocket.fins):
@@ -136,6 +207,82 @@ class Vehicle:
         self.planform_x = sum(s.planform_moment for s in rocket.segments) / self.planform_area
         self.cd_override = cd
         self._drag_setup()
+        self.stacks = [self]
+        if stacks and self.n_stages > 1:
+            self._build_stacks(curves, cd)
+
+    def _build_stacks(self, curves, cd):
+        """A vehicle for each way the top of the rocket can fly on after the lower stages leave:
+        stacks[n - 1] is the top n stages. Each has the full stack's calibration of structure
+        mass and CG, so that the stages are consistent with each other."""
+        estimated_mass, estimated_x = self.estimated_struct
+        scale = self.struct_mass / estimated_mass
+        shift = self.struct_x - estimated_x
+        self.stacks = []
+        for count in range(1, self.n_stages):
+            top = self.rocket.upper(count)
+            part = Vehicle(top, curves[:len(top.slots)], cd=cd, use_saved=False, stacks=False)
+            part.struct_mass *= scale
+            part.struct_i_axial *= scale
+            part.struct_i_trans *= scale
+            part.struct_x += shift
+            if not part.fins:
+                self.warnings.append(
+                    f"after separation the top {count} stage{'s' if count > 1 else ''} "
+                    "have no fins of their own: expect them to be unstable")
+            self.stacks.append(part)
+        self.stacks.append(self)
+
+    def part_properties(self, low, high, fraction):
+        """Mass and CG (x, y, z) of stages low..high-1 on their own, as the difference of two
+        stacks, for propellant fractions of shape (..., n_motors) of the whole rocket."""
+        outer, inner = self.stacks[high - 1], self.stacks[low - 1]
+        fraction = np.asarray(fraction)
+        m1, x1, y1, z1 = outer.mass_properties(fraction[..., :outer.n_motors])[:4]
+        m0, x0, y0, z0 = inner.mass_properties(fraction[..., :inner.n_motors])[:4]
+        mass = np.maximum(m1 - m0, 1e-9)
+        return (mass, (m1 * x1 - m0 * x0) / mass, (m1 * y1 - m0 * y0) / mass,
+                (m1 * z1 - m0 * z0) / mass)
+
+    def stream_cda(self, low, high, speed=50.0):
+        """Drag coefficient times area of stages low..high-1 flying nose first on their own: what
+        they add to the stack above them (found from two stacks), and their exposed flat front.
+        Taken at one speed in sea level air; it hardly changes below Mach 0.5."""
+        def area(part):
+            mach = np.array([speed / 340.3])
+            return float(part.drag_coefficient(mach, np.array([speed]), np.array([1.2]), 1.8e-5,
+                                               0.0)[0] * part.area)
+
+        front, seen = 0.0, set()  # the flat front of each body in these stages
+        for seg in self.rocket.segments:
+            if low <= seg.stage < high and seg.chain not in seen:
+                seen.add(seg.chain)
+                front += math.pi * max(seg.fore_radius, seg.aft_radius) ** 2
+        return max(area(self.stacks[high - 1]) - area(self.stacks[low - 1]), 0.0)             + FRONT_FACE_CD * front
+
+    def stage_margin(self, low, high, x_cg):
+        """Static margin, in calibres, of stages low..high-1 flying alone with their CG at
+        x_cg (an array): their normal force and centre of pressure are what they add to the
+        stack above them. Negative when they cannot fly nose first and will tumble."""
+        mach = np.array([0.1])
+        force, moment = 0.0, 0.0
+        for count, sign in ((high, 1.0), (low, -1.0)):
+            part = self.stacks[count - 1]
+            cna, x_cp, _ = part.stability_terms(mach, 0.0, 0.0)
+            force += sign * float(cna[0]) * part.area
+            moment += sign * float(cna[0]) * part.area * float(x_cp[0])
+        radius = max(float(s.rs.max()) for s in self.rocket.segments if low <= s.stage < high)
+        if force <= 1e-9:
+            return np.full(np.shape(x_cg), -1.0)
+        return (moment / force - np.asarray(x_cg)) / (2 * radius)
+
+    def tumble_cda(self, low, high):
+        """Drag coefficient times area of stages low..high-1 tumbling after they separate."""
+        rocket = self.rocket
+        body = sum(s.planform_area for s in rocket.segments if low <= s.stage < high)
+        fins = sum(f.area * TUMBLE_FIN_EFFECT[min(max(f.count, 1), 6)]
+                   for f in rocket.fins if low <= f.stage < high)
+        return TUMBLE_CD_FIN * fins + TUMBLE_CD_BODY * body
 
     def guided_travel(self, rail_length):
         """Distance the rocket moves while the rail still holds its attitude."""
@@ -191,12 +338,12 @@ class Vehicle:
             out[:, j] = fin.lift_slope(mach, sin_alpha)
         return out
 
-    def fin_x_cp(self, mach):
+    def fin_x_cp(self, mach, sin_alpha=0.0):
         """Station of each fin set's centre of pressure, shape (len(mach), n_fin_sets)."""
         mach = np.atleast_1d(mach)
         out = np.zeros((len(mach), len(self.fins)))
         for j, fin in enumerate(self.fins):
-            out[:, j] = fin.centre(mach)
+            out[:, j] = fin.centre(mach, sin_alpha)
         return out
 
     def stability_terms(self, mach, sin_alpha, x_cg):
@@ -207,7 +354,7 @@ class Vehicle:
         damping = np.zeros_like(mach)
         stall = fin_stall(sin_alpha)
         fin_cna = self.fin_cna(mach, sin_alpha)
-        fin_x = self.fin_x_cp(mach)
+        fin_x = self.fin_x_cp(mach, sin_alpha)
         terms = [(c, x) for c, x in zip(self.body_cna, self.body_x)]
         terms += [(fin_cna[:, j] * f.kavg * stall, fin_x[:, j]) for j, f in enumerate(self.fins)]
         terms.append((self.crossflow_k * self.planform_area / self.area * np.abs(sin_alpha),
@@ -243,12 +390,26 @@ class Vehicle:
                     trailing += 0.5 * frontal
         self.friction_areas = list(wetted.items())
         self.fin_le_round, self.fin_le_square, self.fin_te = le_round, le_square, trailing
-        self.base_area = math.pi * rocket.base_radius**2
+        self.base_area = rocket.base_area  # each body's base, behind its own wake
+        # a conical nose has pressure drag below Mach 0.8; so does the flat front of a booster
+        # or pod that has no nose cone (the one on the centreline is taken to be open behind it)
         self.nose_cd = 0.0
-        nose = rocket.segments[0]
-        if rocket.nose_shape == "conical" and nose.length > 0:
-            half_angle = math.atan(abs(nose.aft_radius - nose.fore_radius) / nose.length)
-            self.nose_cd = 0.8 * math.sin(half_angle) ** 2
+        first = {}
+        for seg in rocket.segments:
+            first.setdefault(seg.chain, seg)
+        self.front_faces = 0.0
+        for chain, nose in first.items():
+            share = (max(nose.fore_radius, nose.aft_radius) / rocket.radius) ** 2
+            if chain == 0:
+                if rocket.nose_shape == "conical" and nose.length > 0:
+                    half_angle = math.atan(abs(nose.aft_radius - nose.fore_radius) / nose.length)
+                    self.nose_cd += 0.8 * math.sin(half_angle) ** 2
+            elif nose.kind == "nosecone":
+                if nose.shape == "conical" and nose.length > 0:
+                    half_angle = math.atan(abs(nose.aft_radius - nose.fore_radius) / nose.length)
+                    self.nose_cd += 0.8 * math.sin(half_angle) ** 2 * share
+            elif nose.fore_radius > 0:
+                self.front_faces += math.pi * nose.fore_radius**2 / self.area
         # pressure drag of noses, shoulders and boattails through the transonic and supersonic range
         self.pressure_mach = np.linspace(0.0, 5.0, 1001)
         self.pressure_cd = aero.body_pressure_drag(rocket.segments, self.area, self.pressure_mach)
@@ -262,6 +423,7 @@ class Vehicle:
         cd = sum(aero.skin_friction(reynolds, 0.032 * (roughness / self.length) ** 0.2, m)
                  * wetted for roughness, wetted in self.friction_areas) / self.area
         cd = cd + base * np.maximum(self.base_area - burning_area, 0) / self.area
+        cd = cd + aero.stagnation_cd(m) * self.front_faces
         cd = cd + aero.rounded_edge_cd(m) * self.fin_le_round
         cd = cd + aero.stagnation_cd(m) * self.fin_le_square
         # below Mach 0.8 only a conical nose has pressure drag; above Mach 1 every change of radius

@@ -11,7 +11,8 @@ from tkinter import filedialog, ttk
 
 from ..files import default_search_folders, find_designs
 from .jobs import ROOT
-from .widgets import MUTED, Table, px
+from .theme import dress
+from .widgets import Table, px
 
 
 class FinderDialog(tk.Toplevel):
@@ -52,13 +53,14 @@ class FinderDialog(tk.Toplevel):
 
         bottom = ttk.Frame(self, padding=(10, 0, 10, 10))
         bottom.pack(fill="x")
-        self.status = ttk.Label(bottom, foreground=MUTED)
+        self.status = ttk.Label(bottom, style="Muted.TLabel")
         self.status.pack(side="left")
         ttk.Button(bottom, text="Close", command=self.destroy).pack(side="right")
         ttk.Button(bottom, text="Import", command=self.accept).pack(side="right", padx=(0, 8))
         self.bind("<Escape>", lambda e: self.destroy())
         self.bind("<Destroy>", self._destroyed)
         entry.focus_set()
+        dress(self)
         self.start()
 
     def browse(self):

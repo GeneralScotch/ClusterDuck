@@ -1,0 +1,17 @@
+# Saving and loading
+
+All of these are in the *File* menu.
+
+- **Open design…** (Ctrl+O), **Find on this computer…**, **Open example** and **Open recent** open a rocket. See [The Design tab](help:design).
+- **Save simulation…** (Ctrl+S) keeps the settings (in the `simulations` folder by default) **together with a copy of the design and its own thrust curves**, in one file. **Load simulation…** (Ctrl+L) brings back the design and every setting, even on another computer or after the original `.ork` has changed.
+- **Save settings…** and **Load settings…** keep only the settings of the Simulate tab. Loading settings leaves the design as it is.
+
+A setting in a file that this version cannot use is skipped, and you are told which.
+
+## Where results go
+
+Each run is saved under the `results` folder inside ClusterDuck, in its own folder named after the design (or whatever you typed in *Save the report in*). A new run never replaces an old one without asking.
+
+## What the window remembers
+
+Dark mode, recent designs and whether you accepted the [safety notice](help:limits) are kept in a small folder of your own settings (`ClusterDuck` inside your Windows application data folder).

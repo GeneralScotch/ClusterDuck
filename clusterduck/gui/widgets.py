@@ -1,4 +1,4 @@
-"""Small reusable pieces of the window: a table, a picture viewer and a text box."""
+"""Small reusable pieces of the window: tables, pictures, text, cards and folding sections."""
 
 from __future__ import annotations
 
@@ -9,13 +9,8 @@ from tkinter import ttk
 
 from PIL import Image, ImageTk
 
-MUTED = "#6b6b6b"
-WARNING_BACKGROUND = "#fff6e0"
-
-
-def px(widget, value):
-    """Scale a size in 96 dpi pixels to the screen's resolution."""
-    return int(round(value * widget.winfo_fpixels("1i") / 96))
+from . import theme
+from .theme import px
 
 
 def _sort_key(text):
@@ -100,17 +95,36 @@ class Table(ttk.Frame):
 class Note(ttk.Frame):
     """Read-only wrapped text with a scroll bar."""
 
-    def __init__(self, master, height=3, background="white", monospace=False):
+    def __init__(self, master, height=3, warning=False, monospace=False, auto_bar=False):
         super().__init__(master)
-        self.text = tk.Text(self, height=height, wrap="word", relief="solid", borderwidth=1,
-                            background=background, padx=6, pady=4,
+        self.text = tk.Text(self, height=height, wrap="word", relief="flat", borderwidth=0,
+                            highlightthickness=1, padx=6, pady=4,
                             font="TkFixedFont" if monospace else "TkDefaultFont")
+        theme.paint(self.text, highlightbackground="border", highlightcolor="border",
+                    selectbackground="select", selectforeground="select_text")
+        self.warn(warning)
         bar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
-        self.text.configure(yscrollcommand=bar.set, state="disabled")
+        self.bar = bar
+        self.text.configure(yscrollcommand=self._scrolled if auto_bar else bar.set,
+                            state="disabled")
         self.text.grid(row=0, column=0, sticky="nsew")
-        bar.grid(row=0, column=1, sticky="ns")
+        if not auto_bar:
+            bar.grid(row=0, column=1, sticky="ns")
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+
+    def _scrolled(self, first, last):
+        """Show the scroll bar only when some of the text is out of sight."""
+        self.bar.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            self.bar.grid_remove()
+        else:
+            self.bar.grid(row=0, column=1, sticky="ns")
+
+    def warn(self, warning):
+        """Colour the box as a warning, or as ordinary text."""
+        theme.paint(self.text, background="warning_bg" if warning else "surface",
+                    foreground="warning" if warning else "text")
 
     def set(self, content):
         self.text.configure(state="normal")
@@ -136,8 +150,9 @@ class ImageView(ttk.Frame):
         self.mode = mode
         self.original = self._photo = self._pending = None
         self._message = ""
-        self.canvas = tk.Canvas(self, background="white", highlightthickness=0, height=px(self, 120),
+        self.canvas = tk.Canvas(self, highlightthickness=0, height=px(self, 120),
                                 width=px(self, 200))
+        theme.paint(self.canvas, background="surface")
         down = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         across = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(yscrollcommand=down.set, xscrollcommand=across.set)
@@ -148,6 +163,7 @@ class ImageView(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self.canvas.bind("<Configure>", lambda event: self._later())
+        self.canvas.bind("<Destroy>", lambda event: self._pending and self.after_cancel(self._pending))
         self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-e.delta // 40, "units"))
         self.canvas.bind("<Shift-MouseWheel>",
                          lambda e: self.canvas.xview_scroll(-e.delta // 40, "units"))
@@ -163,6 +179,9 @@ class ImageView(ttk.Frame):
         region = str(self.canvas.cget("scrollregion")).split()
         height = float(region[3]) if len(region) == 4 else 0.0
         self.canvas.yview_moveto(top / height if height > 0 else 0)
+
+    def theme_changed(self):
+        self._render()
 
     def clear(self, message=""):
         self.original, self._message = None, message
@@ -185,7 +204,7 @@ class ImageView(ttk.Frame):
         self.canvas.delete("all")
         if self.original is None:
             self.canvas.create_text(max(width // 2, 100), max(height // 2, 30), text=self._message,
-                                    fill=MUTED, font="TkDefaultFont", width=max(width - 40, 160))
+                                    fill=theme.color(self, "muted"), font="TkDefaultFont", width=max(width - 40, 160))
             self.canvas.configure(scrollregion=(0, 0, width, height))
             return
         if width < 20 or height < 20:
@@ -204,3 +223,146 @@ class ImageView(ttk.Frame):
         left = max((width - size[0]) // 2, 0)
         self.canvas.create_image(left, 0, anchor="nw", image=self._photo)
         self.canvas.configure(scrollregion=(0, 0, max(size[0], width), max(size[1], height)))
+
+
+class Card(tk.Frame):
+    """One headline number with its name above and a line of detail below."""
+
+    def __init__(self, master, title):
+        super().__init__(master, highlightthickness=1, borderwidth=0)
+        theme.paint(self, background="surface", highlightbackground="border",
+                    highlightcolor="border")
+        self.title = ttk.Label(self, text=title)
+        self.value = ttk.Label(self)
+        self.detail = ttk.Label(self)
+        for label, pady in ((self.title, (3, 0)), (self.value, (0, 0)), (self.detail, (0, 3))):
+            label.pack(anchor="w", fill="x", padx=px(self, 10),
+                       pady=tuple(px(self, v) for v in pady))
+        self.show("-")
+
+    def wrap(self, width):
+        """Wrap long titles and details at this width. CardRow sets it from its own width:
+        a label that set it from its own size would resize, re-wrap and never settle."""
+        for label in (self.title, self.detail):
+            label.configure(wraplength=width)
+
+    def show(self, value, detail="", warning=False):
+        self.warning = warning
+        prefix = "Warn." if warning else ""
+        theme.paint(self, background="warning_bg" if warning else "surface")
+        self.title.configure(style=f"{prefix}Card.TLabel")
+        self.value.configure(text=value, style=f"{prefix}Value.Card.TLabel")
+        self.detail.configure(text=detail, style=f"{prefix}Card.TLabel")
+
+
+class CardRow(ttk.Frame):
+    """Cards side by side, sharing the width."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.cards = {}
+        self._wrap = None
+        self.bind("<Configure>", lambda e: self._rewrap(e.width))
+
+    def _rewrap(self, width):
+        if not self.cards:
+            return
+        gaps = px(self, 8) * (len(self.cards) - 1)
+        wrap = max((width - gaps) // len(self.cards) - 2 * px(self, 10) - 2, px(self, 60))
+        if wrap != self._wrap:
+            self._wrap = wrap
+            for card in self.cards.values():
+                card.wrap(wrap)
+
+    def set_titles(self, titles):
+        for card in self.cards.values():
+            card.destroy()
+        for column in range(self.grid_size()[0]):
+            self.columnconfigure(column, weight=0, uniform="")
+        self.cards = {}
+        for column, title in enumerate(titles):
+            self.columnconfigure(column, weight=1, uniform="cards")
+            card = self.cards[title] = Card(self, title)
+            card.grid(row=0, column=column, sticky="nsew",
+                      padx=(0 if column == 0 else px(self, 8), 0))
+        self._wrap = None
+        self._rewrap(self.winfo_width())
+
+
+class Section(ttk.Frame):
+    """A heading that folds its contents away.  Put them in .body."""
+
+    def __init__(self, master, title, opened=False, on_help=None):
+        super().__init__(master)
+        self.title, self.badge, self.opened = title, "", opened
+        self.columnconfigure(0, weight=1)
+        self.button = ttk.Button(self, style="Section.TButton", command=self.toggle)
+        self.button.grid(row=0, column=0, sticky="ew")
+        if on_help:  # a "?" that opens the help for this group
+            ttk.Button(self, text="?", width=2, style="Inline.TButton", command=on_help).grid(
+                row=0, column=1, padx=(4, 0))
+        self.body = ttk.Frame(self, padding=(px(self, 8), px(self, 4), 0, px(self, 4)))
+        self.set_open(opened)
+
+    def toggle(self):
+        self.set_open(not self.opened)
+
+    def set_open(self, opened):
+        self.opened = opened
+        if opened:
+            self.body.grid(row=1, column=0, sticky="ew")
+        else:
+            self.body.grid_remove()
+        self._label()
+
+    def set_badge(self, text):
+        """A few words on the heading, so a folded section does not hide changes."""
+        self.badge = text
+        self._label()
+
+    def _label(self):
+        arrow = "\u25be" if self.opened else "\u25b8"
+        extra = f"   ({self.badge})" if self.badge else ""
+        self.button.configure(text=f"{arrow}  {self.title}{extra}")
+
+
+class ScrollFrame(ttk.Frame):
+    """A frame that scrolls up and down when its contents are taller than it.  Fill .body."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.canvas = tk.Canvas(self, highlightthickness=0, height=px(self, 200),
+                                width=px(self, 200))
+        theme.paint(self.canvas, background="bg")
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set, yscrollincrement=px(self, 12))
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.body = ttk.Frame(self.canvas)
+        self._window = self.canvas.create_window(0, 0, anchor="nw", window=self.body)
+        self.canvas.bind("<Configure>", self._resized)
+        self.body.bind("<Configure>", lambda e: self._fit())
+        self.bind_all("<MouseWheel>", self._wheel, add="+")
+
+    @property
+    def scrollable(self):
+        return self.body.winfo_reqheight() > self.canvas.winfo_height() > 1
+
+    def _resized(self, event):
+        self.canvas.itemconfigure(self._window, width=event.width)
+        self._fit()
+
+    def _fit(self):
+        height = self.body.winfo_reqheight()
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(),
+                                            max(height, self.canvas.winfo_height())))
+        if self.scrollable:
+            self.bar.grid(row=0, column=1, sticky="ns")
+        else:
+            self.bar.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def _wheel(self, event):
+        if str(event.widget).startswith(str(self.canvas)) and self.scrollable:
+            self.canvas.yview_scroll(-event.delta // 40, "units")

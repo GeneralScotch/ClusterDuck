@@ -15,7 +15,7 @@ CONFIG = tempfile.TemporaryDirectory()
 os.environ["CLUSTERDUCK_CONFIG_DIR"] = CONFIG.name
 
 from clusterduck import cli, files, safety  # noqa: E402
-from clusterduck.gui import jobs  # noqa: E402
+from clusterduck.gui import jobs, recent  # noqa: E402
 
 safety.acknowledge()
 
@@ -245,6 +245,14 @@ class Reports(unittest.TestCase):
         try:
             self.assertTrue(app.reports.open_report(self.path))
             self.assertEqual(len(app.reports.headline.rows), 17)
+            self.assertEqual(len(app.reports.cards.cards), 5)
+            app.reports.pages.select(1)
+            before = app.reports.chart_box.current()
+            app.reports.arrow(1, app.reports.picture.canvas)
+            self.assertEqual(app.reports.chart_box.current(), before + 1)
+            app.reports.arrow(-1, app.reports.chart_box)  # the list keeps its own arrows
+            self.assertEqual(app.reports.chart_box.current(), before + 1)
+            app.reports.arrow(-1, app.reports.picture.canvas)
             self.assertGreaterEqual(len(app.reports.charts), 8)
             app.reports.step_chart(-1)
             self.assertIsNotNone(app.reports.picture.original)
@@ -272,6 +280,28 @@ class Reports(unittest.TestCase):
             app.destroy()
 
 
+def post_drop(hwnd, paths):
+    """Send a window the message Explorer sends when files are dropped on it."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = (ctypes.c_void_p,)
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = (ctypes.c_void_p,)
+    user32 = ctypes.WinDLL("user32")
+    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    names = ("\0".join(paths) + "\0\0").encode("utf-16-le")
+    header = 20  # DROPFILES: offset of the names, drop point, non-client flag, wide flag
+    memory = kernel32.GlobalAlloc(0x0042, header + len(names))  # moveable, zeroed
+    data = kernel32.GlobalLock(memory)
+    ctypes.memmove(data, (ctypes.c_uint32 * 5)(header, 0, 0, 0, 1), header)
+    ctypes.memmove(data + header, names, len(names))
+    kernel32.GlobalUnlock(memory)
+    user32.PostMessageW(hwnd, 0x0233, memory, 0)
+
+
 @unittest.skipUnless(HAVE_SCREEN, "needs a display")
 class DesignScreen(unittest.TestCase):
     def setUp(self):
@@ -291,6 +321,31 @@ class DesignScreen(unittest.TestCase):
         self.assertTrue(self.app.simulate.out.get().startswith(
             os.path.join(jobs.RESULTS, "demo_cluster")))
 
+    def test_open_example_lets_you_choose(self):
+        from unittest import mock
+
+        from clusterduck.gui import design_tab
+
+        picked = os.path.join(jobs.EXAMPLES, "starter_G80T.ork")
+        with mock.patch.object(design_tab.filedialog, "askopenfilename",
+                               return_value=picked) as ask:
+            self.app.design.open_example()
+        self.assertEqual(ask.call_args.kwargs["initialdir"], jobs.EXAMPLES)
+        self.assertEqual(self.app.design.path, os.path.abspath(picked))
+        with mock.patch.object(design_tab.filedialog, "askopenfilename", return_value=""):
+            self.app.design.open_example()  # cancelled: the design stays as it was
+        self.assertEqual(self.app.design.path, os.path.abspath(picked))
+
+    def test_every_example_loads(self):
+        designs = [os.path.join(folder, name) for folder in (jobs.EXAMPLES,
+                                                             os.path.join(jobs.EXAMPLES, "openrocket"))
+                   for name in sorted(os.listdir(folder)) if name.endswith(".ork")]
+        self.assertGreaterEqual(len(designs), 19)
+        for path in designs:
+            with self.subTest(design=os.path.basename(path)):
+                self.app.design.import_design(path)
+                self.assertIsNotNone(self.app.design.vehicle)
+
     def test_unreadable_file_is_explained(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "broken.ork")
@@ -298,6 +353,29 @@ class DesignScreen(unittest.TestCase):
             self.app.design.import_design(path)
         self.assertIsNone(self.app.design.vehicle)
         self.assertIn("could not be loaded", self.app.design.notes.get())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows drag and drop")
+    def test_dropped_files_are_imported(self):
+        design = self.app.design
+        with tempfile.TemporaryDirectory() as folder:
+            curve = os.path.join(folder, "mine.eng")
+            write(curve, "; empty\n")
+            post_drop(design.drawing.canvas.winfo_id(), [jobs.EXAMPLE, curve])
+            deadline = time.time() + 10
+            while design.vehicle is None and time.time() < deadline:
+                self.app.update()
+                time.sleep(0.02)
+        self.assertEqual(design.path, os.path.abspath(jobs.EXAMPLE))
+        self.assertIn(os.path.abspath(curve), design.motor_paths)
+        self.assertIsNotNone(design.vehicle)
+
+    def test_dropped_files_are_sorted(self):
+        from clusterduck.gui.dropfiles import sort_dropped
+
+        folders = {"C:/motors"}
+        self.assertEqual(sort_dropped(["a.ORK", "b.eng", "C:/motors", "c.rse", "notes.txt", "m.db"],
+                                      folders.__contains__),
+                         (["a.ORK"], ["b.eng", "C:/motors", "c.rse", "m.db"], ["notes.txt"]))
 
     def test_randomise_button_changes_the_seed(self):
         before = self.app.form()["seed"]
@@ -308,6 +386,104 @@ class DesignScreen(unittest.TestCase):
         self.app.simulate.reset()
         self.assertEqual(self.app.form()["seed"], before)
 
+    def test_strip_follows_the_design(self):
+        header = self.app.header
+        self.assertEqual(header.name.cget("text"), "No design loaded")
+        self.assertTrue(header.run.instate(["disabled"]))
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.assertEqual(header.name.cget("text"), "demo_cluster.ork")
+        self.assertEqual(header.motors.cget("text"), "3 motors")
+        self.assertIn("1.57 cal", header.margin.cget("text"))
+        self.assertTrue(header.run.instate(["!disabled"]))
+        self.app.simulate.vars["dry_mass"].set("900")
+        self.assertIn("Settings changed", header.margin.cget("text"))
+        self.app.design.reload_if_changed()
+        self.assertIn("Static margin", header.margin.cget("text"))
+
+    def test_strip_warns_of_a_low_margin(self):
+        self.app.simulate.vars["dry_cg"].set("560")
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.assertIn("below 1", self.app.header.margin.cget("text"))
+        self.assertEqual(str(self.app.header.margin.cget("style")), "Warning.Strip.TLabel")
+
+    def test_opened_designs_are_remembered(self):
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.assertEqual(recent.designs()[0], os.path.abspath(jobs.EXAMPLE))
+        self.app.fill_recent()
+        self.assertIn("demo_cluster.ork", self.app.recent_menu.entrycget(0, "label"))
+
+    def test_run_is_offered_only_with_a_design(self):
+        self.app._set_run_menu()
+        self.assertEqual(str(self.app.run_menu.entrycget("Run simulation", "state")), "disabled")
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.app._set_run_menu()
+        self.assertEqual(str(self.app.run_menu.entrycget("Run simulation", "state")), "normal")
+
+    def test_dark_mode_is_grey_and_remembered(self):
+        from tkinter import ttk
+
+        from clusterduck.gui import prefs, theme
+
+        self.addCleanup(prefs.save, dark=False)
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.app.toggle_dark()
+        self.assertTrue(prefs.load()["dark"])
+        self.assertEqual(ttk.Style(self.app).theme_use(), "clam")
+        back = theme.DARK["bg"]
+        self.assertNotEqual(back, "#000000")
+        self.assertEqual(self.app.cget("background"), back)
+        self.assertEqual(self.app.design.drawing.canvas.cget("background"), theme.DARK["surface"])
+        dialog = self.app.simulate.set_up_weather()
+        self.assertEqual(dialog.canvas.cget("background"), back)
+        dialog.destroy()
+        self.app.toggle_dark()
+        self.assertFalse(prefs.load()["dark"])
+        self.assertEqual(ttk.Style(self.app).theme_use(), self.app.native_theme)
+        self.assertEqual(self.app.design.drawing.canvas.cget("background"), "#ffffff")
+        self.app.toggle_dark()  # a second time round must not trip over its own styles
+        self.app.toggle_dark()
+
+    def test_cards_show_the_key_numbers(self):
+        self.app.design.import_design(jobs.EXAMPLE)
+        cards = self.app.design.cards.cards
+        self.assertEqual(cards["Mass at liftoff"].value.cget("text"), "380 g")
+        self.assertEqual(cards["Margin at liftoff"].value.cget("text"), "1.57 cal")
+        self.assertFalse(cards["Margin at liftoff"].warning)
+        self.app.simulate.vars["dry_cg"].set("560")
+        self.app.design.reload_if_changed()
+        self.assertTrue(self.app.design.cards.cards["Margin at liftoff"].warning)
+
+    def test_folded_headings_count_changed_settings(self):
+        simulate = self.app.simulate
+        section = simulate.sections["Thrust curve"]
+        self.assertFalse(section.opened)
+        self.assertEqual(section.badge, "")
+        simulate.vars["noise"].set("9")
+        self.assertEqual(section.badge, "1 changed")
+        self.app.design.import_design(jobs.EXAMPLE)
+        simulate.failures[0].set(True)
+        simulate.update_badges()
+        self.assertEqual(simulate.sections["Ignition"].badge, "1 changed")
+        simulate.reset()
+        self.assertEqual((section.badge, simulate.sections["Ignition"].badge), ("", ""))
+
+    def test_progress_follows_the_run(self):
+        simulate = self.app.simulate
+        simulate._started = time.monotonic() - 10
+        simulate.follow("  Simulating: 250/501 runs")
+        self.assertEqual(str(simulate.progress.cget("mode")), "determinate")
+        self.assertEqual(float(simulate.progress.cget("value")), 250)
+        self.assertIn("about 10 s of runs left", simulate.status.cget("text"))
+        simulate.follow("  Extra study: ignition scatter only")
+        self.assertEqual(str(simulate.progress.cget("mode")), "indeterminate")
+        simulate.progress.stop()
+
+    def test_log_is_hidden_until_asked_for(self):
+        simulate = self.app.simulate
+        self.assertFalse(simulate.log_shown)
+        simulate.log_button.invoke()
+        self.assertTrue(simulate.log_shown)
+
     def test_overrides_reread_the_design(self):
         self.app.design.import_design(jobs.EXAMPLE)
         self.app.simulate.vars["dry_mass"].set("900")
@@ -317,6 +493,170 @@ class DesignScreen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunProgress(unittest.TestCase):
+    def test_only_progress_lines_are_counted(self):
+        self.assertEqual(jobs.run_progress("  Simulating: 250/301 runs"), (250, 301))
+        for line in ("  Drawing charts...", "Simulating: 5/0 runs", "Simulating: 9/3 runs"):
+            self.assertIsNone(jobs.run_progress(line), line)
+
+    def test_time_left(self):
+        self.assertEqual(jobs.time_left(100, 400, 10), "about 30 s of runs left")
+        self.assertEqual(jobs.time_left(100, 1000, 60), "about 9 min of runs left")
+        self.assertEqual(jobs.time_left(301, 301, 5), "")
+
+
+class RecentDesigns(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.saved = os.environ["CLUSTERDUCK_CONFIG_DIR"]
+        os.environ["CLUSTERDUCK_CONFIG_DIR"] = self.folder.name
+
+    def tearDown(self):
+        os.environ["CLUSTERDUCK_CONFIG_DIR"] = self.saved
+        self.folder.cleanup()
+
+    def test_newest_first_without_repeats_or_missing_files(self):
+        paths = [os.path.join(self.folder.name, f"{i}.ork") for i in range(recent.LIMIT + 2)]
+        for path in paths:
+            write(path)
+            recent.add(path)
+        recent.add(paths[-3])
+        found = recent.designs()
+        self.assertEqual(found[0], paths[-3])
+        self.assertEqual(len(found), recent.LIMIT)
+        self.assertEqual(len(set(found)), recent.LIMIT)
+        os.remove(paths[-3])
+        self.assertNotIn(paths[-3], recent.designs())
+
+    def test_a_damaged_list_is_ignored(self):
+        for text in ("not json", "5", "[1, 2]"):
+            write(os.path.join(self.folder.name, "recent.json"), text)
+            self.assertEqual(recent.designs(), [], text)
+
+
+class SavedFiles(unittest.TestCase):
+    """Settings files and whole simulation files, without the window."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.dir = self.folder.name
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_settings_round_trip_without_the_design_choices(self):
+        from clusterduck.gui import saved
+
+        form = jobs.default_form()
+        form.update(runs="77", weather="multilayer", descent=False, fail_motor=[2],
+                    dry_mass="1234", config="3", motor="F15")
+        path = os.path.join(self.dir, "a.cdconfig")
+        saved.write_settings(path, form)
+        settings = saved.read_settings(path)
+        self.assertNotIn("config", settings)
+        self.assertNotIn("motor", settings)
+        shown, notes = saved.apply_settings(settings, jobs.default_form(), 3)
+        self.assertEqual(notes, [])
+        for key in ("runs", "weather", "descent", "fail_motor", "dry_mass"):
+            self.assertEqual(shown[key], form[key], key)
+
+    def test_missing_unknown_and_bad_settings(self):
+        from clusterduck.gui import saved
+
+        defaults = jobs.default_form()
+        shown, notes = saved.apply_settings(
+            {"runs": 50, "from_the_future": 1, "weather": "hurricane", "descent": "yes",
+             "fail_motor": [1, 4]}, defaults, 3)
+        self.assertEqual(shown["runs"], "50")
+        self.assertNotIn("from_the_future", shown)
+        self.assertEqual(shown["seed"], defaults["seed"])
+        self.assertEqual(shown["weather"], defaults["weather"])
+        self.assertEqual(shown["descent"], defaults["descent"])
+        self.assertEqual(shown["fail_motor"], [1])
+        self.assertEqual(len(notes), 3)
+
+    def test_damaged_files_are_refused(self):
+        from clusterduck.gui import saved
+
+        for name, text in (("a.cdconfig", "not json"), ("b.cdconfig", "[1]"),
+                           ("c.cdconfig", '{"clusterduck": "settings", "version": 99, '
+                                          '"settings": {}}')):
+            path = os.path.join(self.dir, name)
+            write(path, text)
+            with self.assertRaises(ValueError, msg=name):
+                saved.read_settings(path)
+        path = os.path.join(self.dir, "d.cdsim")
+        write(path, "PK not really a zip")
+        with self.assertRaises(ValueError):
+            saved.open_simulation(path, os.path.join(self.dir, "opened"))
+
+    def test_simulation_carries_the_design_curves_and_weather(self):
+        from clusterduck.gui import saved
+
+        source = os.path.join(self.dir, "source")
+        design = os.path.join(source, "rocket.ork")
+        write(design, "design")
+        write(os.path.join(source, "near.eng"), "; near")
+        write(os.path.join(self.dir, "mine", "own.rse"), "<engines/>")
+        write(os.path.join(self.dir, "mine", "openrocket_motors.db"), "big")
+        weather = os.path.join(self.dir, "wind.csv")
+        write(weather, "altitude,speed")
+        form = jobs.default_form()
+        form.update(runs="12", config="2", weather_file=weather)
+        path = os.path.join(self.dir, "trip.cdsim")
+        saved.write_simulation(path, form, design, [os.path.join(self.dir, "mine")])
+
+        opened = os.path.join(self.dir, "opened")
+        found, settings, choices, folder = saved.open_simulation(path, opened)
+        self.assertEqual(found, os.path.join(opened, "trip", "rocket.ork"))
+        self.assertEqual(sorted(os.listdir(folder)),
+                         ["near.eng", "own.rse", "rocket.ork", "weather"])
+        self.assertEqual(settings["runs"], "12")
+        self.assertEqual(choices["config"], "2")
+        with open(settings["weather_file"], encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "altitude,speed")
+        # opened again: the same folder is reused; a different file gets its own
+        self.assertEqual(saved.open_simulation(path, opened)[3], folder)
+        write(os.path.join(source, "near.eng"), "; changed")
+        saved.write_simulation(path, form, design, [])
+        self.assertEqual(saved.open_simulation(path, opened)[3], folder + "_2")
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_window_saves_and_loads_a_simulation(self):
+        from clusterduck.gui import saved
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            app.design.import_design(jobs.EXAMPLE)
+            app.simulate.vars["runs"].set("33")
+            app.simulate.failures[1].set(True)
+            path = os.path.join(self.dir, "demo.cdsim")
+            saved.write_simulation(path, app.form(), app.design.path, app.design.motor_paths)
+            settings = os.path.join(self.dir, "demo.cdconfig")
+            saved.write_settings(settings, app.simulate.values())
+
+            app.simulate.reset()
+            app.design.path = None
+            app.design.vehicle = None
+            original, saved.OPENED = saved.OPENED, os.path.join(self.dir, "opened")
+            try:
+                app.open_simulation(path)
+            finally:
+                saved.OPENED = original
+            self.assertIsNotNone(app.design.vehicle)
+            self.assertTrue(app.design.path.startswith(os.path.join(self.dir, "opened")))
+            self.assertEqual(app.form()["runs"], "33")
+            self.assertEqual(app.form()["fail_motor"], [2])
+
+            app.simulate.reset()
+            self.assertEqual(app.simulate.apply(saved.read_settings(settings)), [])
+            self.assertEqual(app.form()["runs"], "33")
+        finally:
+            app.destroy()
 
 
 class SafetyNotice(unittest.TestCase):
@@ -364,5 +704,146 @@ class SafetyNotice(unittest.TestCase):
             time.sleep(0.3)
             app.update()
             self.assertFalse([w for w in app.winfo_children() if isinstance(w, SafetyDialog)])
+        finally:
+            app.destroy()
+
+
+class HelpPages(unittest.TestCase):
+    """The help topics and the line of help for each setting."""
+
+    def test_every_topic_has_a_page(self):
+        from clusterduck import helptext
+
+        for topic in helptext.topic_ids():
+            self.assertTrue(helptext.read(topic).startswith("# "), topic)
+        files = {name[:-3] for name in os.listdir(helptext.FOLDER) if name.endswith(".md")}
+        self.assertEqual(files, set(helptext.topic_ids()))
+
+    def test_links_go_to_pages_that_exist(self):
+        from clusterduck import helptext
+
+        for topic in helptext.topic_ids():
+            for target in helptext.links(topic):
+                self.assertIn(target, helptext.TITLES, f"{topic} links to {target}")
+
+    def test_every_setting_has_help(self):
+        from clusterduck import helptext
+
+        keys = [f.key for f in jobs.FIELDS] + list(jobs.WEATHER_KEYS) + [
+            "breakdown", "sweep", "sweep_levels", "fail_motor", "no_saved_calibration",
+            "descent", "weather_refresh"]
+        for key in keys:
+            self.assertTrue(helptext.SETTINGS.get(key, "").strip(), f"no help for {key}")
+        listing = helptext.page("simulate")
+        for field in jobs.FIELDS:
+            self.assertIn(field.label, listing)
+        self.assertNotIn("{{settings}}", listing)
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_f1_opens_the_page_for_the_tab(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            for show, topic in ((app.show_design, "design"), (app.show_simulation, "simulate"),
+                                (app.show_reports, "reports")):
+                show()
+                app.update()
+                app.update()
+                self.assertTrue(app.bind_all("<F1>"))  # a hidden window cannot be sent keys
+                window = app.show_help()
+                self.assertIsNotNone(window)
+                self.assertEqual(window.topic, topic)
+            self.assertEqual(len([w for w in app.winfo_children()
+                                  if w.winfo_class() == "Toplevel"
+                                  and w.title() == "ClusterDuck - Help"]), 1)
+            window.close()
+            self.assertIsNone(app.help_window)
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_the_window_shows_every_page_in_both_modes(self):
+        from clusterduck import helptext
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            window = app.show_help("start")
+            for dark in (False, True):
+                app.dark.set(dark)
+                app.dark_changed()
+                for topic in helptext.topic_ids():
+                    window.show(topic)
+                    app.update()
+                    self.assertIn(helptext.TITLES[topic].split()[0],
+                                  window.text.get("1.0", "end"))
+                    self.assertNotIn("{{", window.text.get("1.0", "end"))
+            window.show("start")
+            window.follow("help:glossary")
+            self.assertEqual(window.topic, "glossary")
+            window.back()
+            self.assertEqual(window.topic, "start")
+            window.query.set("tilt")
+            app.update()
+            self.assertIn("staging", window.visible)
+            self.assertNotIn("glossary", window.visible)
+            window.query.set("qqqqq")
+            self.assertEqual(window.visible, [])
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_a_group_help_button_scrolls_to_its_group(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            app.show_simulation()
+            window = app.show_help("simulate", "Ignition")
+            app.update()
+            self.assertIn("ignition", window.anchors)
+            self.assertEqual(window.topic, "simulate")
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_f1_in_the_weather_window_opens_the_weather_page(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            app.show_simulation()
+            dialog = app.simulate.set_up_weather()
+            app.update()
+            self.assertEqual(app.help_topic(), "weather")
+            window = app.show_help()
+            self.assertEqual(window.topic, "weather")
+            window.close()
+            self.assertIs(app.grab_current(), dialog)  # the dialog is modal again
+            dialog.destroy()
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_tips_appear_and_go(self):
+        from clusterduck import helptext
+        from clusterduck.gui.app import App
+        from clusterduck.gui.tooltip import Tooltip
+
+        app = App()
+        app.show_simulation()
+        try:
+            app.update()
+            box = app.simulate.boxes["runs"]
+            tip = Tooltip(box, helptext.SETTINGS["runs"])
+            tip.show()
+            self.assertIsNotNone(tip.tip)
+            tip.hide()
+            self.assertIsNone(tip.tip)
         finally:
             app.destroy()

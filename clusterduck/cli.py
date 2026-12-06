@@ -70,6 +70,19 @@ def build_parser():
                    help="chance in percent that each motor fails to light")
     g.add_argument("--fail-motor", type=int, nargs="+", default=[], metavar="N",
                    help="motor number(s) that never light, to study a specific failure")
+    g.add_argument("--airstart-sigma", type=float, metavar="MS",
+                   help="a motor that waits for the stage below (an air-start) lights its ignition "
+                        "delay after that stage's burnout or ejection charge; scatter of that "
+                        "delay in milliseconds (default: as --ignition-sigma)")
+    g.add_argument("--airstart-fail", type=float, metavar="PCT",
+                   help="chance in percent that an air-started motor fails to light (default: "
+                        "as --fail-prob)")
+    g.add_argument("--airstart-max-tilt", type=float, default=0.0, metavar="DEG",
+                   help="do not light an air-started motor if the rocket is tilted more than this "
+                        "from vertical (default 0: no limit)")
+    g.add_argument("--separation-sigma", type=float, default=0.0, metavar="MS",
+                   help="scatter of the delay between the event that separates a stage and its "
+                        "separation, in milliseconds")
     g.add_argument("--impulse-sigma", type=float, default=3.0, metavar="PCT")
     g.add_argument("--burn-sigma", type=float, default=3.0, metavar="PCT")
     g.add_argument("--noise", type=float, default=5.0, metavar="PCT",
@@ -244,6 +257,9 @@ def make_settings(args, rocket):
         runs=args.runs, seed=args.seed,
         ignition_sigma=args.ignition_sigma / 1000, ignition_dist=args.ignition_dist,
         fail_prob=args.fail_prob / 100, force_fail=tuple(args.fail_motor),
+        airstart_sigma=None if args.airstart_sigma is None else args.airstart_sigma / 1000,
+        airstart_fail=None if args.airstart_fail is None else args.airstart_fail / 100,
+        airstart_max_tilt=args.airstart_max_tilt, separation_sigma=args.separation_sigma / 1000,
         impulse_sigma=args.impulse_sigma / 100, burn_sigma=args.burn_sigma / 100,
         noise_sigma=args.noise / 100, noise_tau=args.noise_tau / 1000, misalign_deg=args.misalign,
         wind=pick(args.wind, "wind", 2.0), wind_from=args.wind_from, wind_sigma=args.wind_sigma,
@@ -275,8 +291,14 @@ def validate(parser, args):
         parser.error("--fail-prob is a percentage between 0 and 100")
     if not 0 <= args.charge_fail <= 100:
         parser.error("--charge-fail is a percentage between 0 and 100")
+    if args.airstart_fail is not None and not 0 <= args.airstart_fail <= 100:
+        parser.error("--airstart-fail is a percentage between 0 and 100")
+    if args.airstart_sigma is not None and args.airstart_sigma < 0:
+        parser.error("--airstart-sigma must not be negative")
+    if not 0 <= args.airstart_max_tilt < 180:
+        parser.error("--airstart-max-tilt is an angle in degrees, 0 (no limit) to 180")
     for name in ("ignition_sigma", "impulse_sigma", "burn_sigma", "noise", "misalign",
-                 "wind_sigma", "wind_dir_sigma", "turbulence", "delay_sigma"):
+                 "wind_sigma", "wind_dir_sigma", "turbulence", "delay_sigma", "separation_sigma"):
         if getattr(args, name) < 0:
             parser.error(f"--{name.replace('_', '-')} must not be negative")
     if args.noise_tau <= 0:
@@ -342,6 +364,13 @@ def show_rocket(vehicle):
     for number, name, mount, position, impulse, burn, when, source in motors:
         print(f"   {number:>2}  {name:<10} at {position:<14} {impulse:>10}  {burn:>7}  "
               f"ignite {when:<7} [{source}]  in '{mount}'")
+    if vehicle.n_stages > 1:
+        print("\n  Stages (separation, from the top; the first stage has none):")
+        for stage in vehicle.rocket.stages:
+            event = "" if stage.number == 0 else (
+                f"  separates at {stage.separation}"
+                + (f" + {stage.separation_delay:g} s" if stage.separation_delay else ""))
+            print(f"   {stage.number + 1:>2}  {stage.label}{event}")
     if vehicle.rocket.recovery:
         print("\n  Recovery:")
         for name, kind, area, cd, when in recovery_rows(vehicle):

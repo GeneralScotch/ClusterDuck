@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .. import safety
+from .theme import dress
 from .widgets import px
 
 
@@ -20,7 +21,7 @@ class SafetyDialog(tk.Toplevel):
         self.resizable(False, False)
         body = ttk.Frame(self, padding=px(self, 18))
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=safety.TITLE, font="TkHeadingFont").pack(anchor="w")
+        ttk.Label(body, text=safety.TITLE, style="Heading.TLabel").pack(anchor="w")
         for point in safety.POINTS:
             ttk.Label(body, text="•  " + point, wraplength=px(self, 520),
                       justify="left").pack(anchor="w", pady=(px(self, 8), 0))
@@ -36,6 +37,7 @@ class SafetyDialog(tk.Toplevel):
             accept.pack(side="right")
         accept.focus_set()
         self.bind("<Return>", lambda e: accept.invoke())
+        dress(self)
         self.update_idletasks()
         x = app.winfo_rootx() + (app.winfo_width() - self.winfo_reqwidth()) // 2
         y = app.winfo_rooty() + (app.winfo_height() - self.winfo_reqheight()) // 3

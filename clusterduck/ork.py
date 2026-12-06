@@ -11,10 +11,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .rocket import (DEFAULT_ROUGHNESS, DEPLOY_EVENTS, BodySegment, FinSet, MassItem, MotorRef,
-                     MotorSlot, RecoveryDevice, Rocket, combine, make_profile)
+from .rocket import (DEFAULT_ROUGHNESS, DEPLOY_EVENTS, SEPARATION_EVENTS, BodySegment, FinSet,
+                     MassItem, MotorRef, MotorSlot, RecoveryDevice, Rocket, Stage, combine,
+                     make_profile)
 
 BODY_TAGS = ("nosecone", "bodytube", "transition")
+ASSEMBLY_TAGS = ("parallelstage", "podset")  # copies of bodies set round a body tube
 FIN_TAGS = ("trapezoidfinset", "ellipticalfinset", "freeformfinset")
 FIN_VOLUME_FACTOR = {"square": 1.0, "rounded": 0.99, "airfoil": 0.85}
 # surface roughness in metres of each OpenRocket finish
@@ -256,6 +258,11 @@ class _Parser:
         self.rocket = rocket
         self.fill_motor = fill_motor
         self.mount_count = 0
+        self.stage = 0  # the stage whose components are being read
+        self.numbers = {}  # id of each stage element left in the design -> its number
+        self.chains = 0  # bodies off the centreline made so far
+        self.suffix = ""  # tells apart the copies of a booster or pod set in names
+        self.extra_items = []  # mass of booster sets, which belong to their own stage
 
     def warn(self, message):
         if message not in self.rocket.warnings:
@@ -294,12 +301,14 @@ class _Parser:
         # the ejection charge fires this long after burnout; 'none' is a plugged motor
         ejection = _optional(motor, "delay") if motor is not None else None
         for y, z in positions:
-            self.rocket.slots.append(MotorSlot(_name(elem), y, z, x_front + length + overhang,
-                                               radius, ref, event.lower(), delay, ejection))
+            self.rocket.slots.append(MotorSlot(_name(elem) + self.suffix, y, z,
+                                               x_front + length + overhang,
+                                               radius, ref, event.lower(), delay, ejection,
+                                               self.stage))
 
     def recovery_device(self, elem, density):
         """Drag and deployment of a parachute or streamer, as OpenRocket computes them."""
-        name = _name(elem)
+        name = _name(elem) + self.suffix
         if elem.tag == "parachute":
             diameter = _num(elem, "diameter", 0.3)
             area = math.pi * (diameter / 2) ** 2
@@ -322,15 +331,16 @@ class _Parser:
                 event = _text(override, "deployevent", event).lower()
                 altitude = _num(override, "deployaltitude", altitude)
                 delay = _num(override, "deploydelay", delay)
+        event = event.replace("_", "")
         if event not in DEPLOY_EVENTS:
-            self.warn(f"'{name}' deploys at {event}, which a one-body flight cannot fly; "
+            self.warn(f"'{name}' deploys at {event}, which ClusterDuck does not fly; "
                       "it is never deployed")
             event = "never"
         if area <= 0 or cd <= 0:
             self.warn(f"'{name}' has no drag area; it is ignored in the descent")
             return
         self.rocket.recovery.append(RecoveryDevice(name, elem.tag, area, cd, cd_auto, event,
-                                                   altitude, delay, _text(elem, "id")))
+                                                   altitude, delay, _text(elem, "id"), self.stage))
 
     def children(self, elem, parent):
         items = []
@@ -347,6 +357,8 @@ class _Parser:
         name = _name(elem)
         if tag in FIN_TAGS:
             return self.fin_set(elem, parent, previous_end)
+        if tag in ASSEMBLY_TAGS:
+            return self.assembly(elem, parent, previous_end)
 
         if tag == "innertube":
             length = _num(elem, "length")
@@ -449,11 +461,127 @@ class _Parser:
                   "including anything attached to it")
         return [], previous_end
 
+    def body_chain(self, bodies, radii, x, chain, offsets):
+        """Lay body components end to end from station x, on a body whose axis is at offsets[0].
+        Returns their mass items and their segments."""
+        rocket = self.rocket
+        oy, oz = offsets[0]
+        items, made_segments = [], []
+        for elem, (fore, aft) in zip(bodies, radii):
+            length = _num(elem, "length")
+            name = _name(elem)
+            shape = "conical" if elem.tag == "bodytube" else _text(elem, "shape", "conical").lower()
+            if elem.tag == "nosecone" and chain == 0 and not any(s.chain == 0 for s in rocket.segments):
+                rocket.nose_shape = shape
+            default_param = {"ogive": 1.0, "power": 0.5, "parabolic": 1.0}.get(shape, 0.0)
+            param = _num(elem, "shapeparameter", default_param)
+            xs, rs = make_profile(shape, param, length, fore, aft)
+            thickness_text = _text(elem, "thickness", "0.001")
+            thickness = None if thickness_text == "filled" else _num(elem, "thickness", 0.001)
+            segment = BodySegment(elem.tag, name, x, length, xs, rs, thickness, shape, param,
+                                  self.roughness(elem), self.stage, chain, oy, oz)
+            rocket.segments.append(segment)
+            made_segments.append(segment)
+            density = _density(elem, 680.0)
+            own = [_shell_item(name, segment, density)]
+
+            for end, prefix in (("fore", "foreshoulder"), ("aft", "aftshoulder")):
+                shoulder = _num(elem, prefix + "length")
+                sr = _num(elem, prefix + "radius")
+                if shoulder > 0 and sr > 0:
+                    st = _num(elem, prefix + "thickness", 0.001)
+                    at = x - shoulder if end == "fore" else x + length
+                    own.append(_tube(name + " shoulder", density, at, shoulder, sr, st))
+                    if _flag(elem, prefix + "capped"):
+                        cap = density * math.pi * sr**2 * st
+                        own.append(_annulus_item(name + " shoulder cap", cap,
+                                                 at if end == "fore" else at + shoulder - st,
+                                                 st, sr, 0.0))
+            for item in own:  # a booster or pod sits off the centreline
+                item.y += oy
+                item.z += oz
+
+            outer = float(max(fore, aft))
+            if elem.tag == "bodytube":
+                inner = max(outer - (thickness if thickness is not None else outer), 0.0)
+                self.mount(elem, x, length, offsets[:1], inner)
+            else:
+                inner = max((fore + aft) / 2 - (thickness or 0.0), 0.0)
+            made = self.children(elem, _Parent(x, length, outer, inner, offsets[:1], segment))
+            items.extend(_apply_overrides(elem, own, made, x, length))
+            x += length
+        return items, made_segments
+
+    def assembly(self, elem, parent, previous_end):
+        """A booster set (a stage beside the one it hangs from) or a pod set: copies of a few
+        bodies set round a body tube, each with its own fins, motors and recovery devices. OpenRocket
+        gives every copy the same ignition, separation and deployment settings."""
+        name = _name(elem)
+        booster = elem.tag == "parallelstage"
+        if booster and id(elem) not in self.numbers:
+            return [], previous_end  # switched off in this motor configuration
+        bodies = [c for c in _subcomponents(elem) if c.tag in BODY_TAGS]
+        for other in _subcomponents(elem):
+            if other.tag not in BODY_TAGS:
+                self.warn(f"'{_name(other)}' ({other.tag}) set directly in '{name}' was ignored")
+        if not bodies:
+            self.warn(f"'{name}' has no body tube or nose cone and was ignored")
+            return [], previous_end
+        count = max(int(_num(elem, "instancecount", 1)), 1)
+        radii = _body_radii(bodies, self.rocket.warnings)
+        total = sum(_num(b, "length") for b in bodies)
+        x0 = _axial_station(elem, parent.x, parent.length, total, previous_end, "bottom")
+
+        # how far the axis of each copy is from the parent's: OpenRocket's radius methods
+        tubes = [max(pair) for b, pair in zip(bodies, radii) if b.tag != "nosecone"]
+        bounding = max(tubes) if tubes else max(max(pair) for pair in radii)
+        offset = elem.find("radiusoffset")
+        method = (offset.get("method", "relative") if offset is not None else "relative").lower()
+        value = (_number(offset.text) or 0.0) if offset is not None else _num(elem, "radialposition")
+        on_tube = parent.segment is not None and parent.segment.kind == "bodytube"
+        surface = parent.outer_radius if on_tube else 0.0
+        if method == "coaxial":
+            distance = 0.0
+        elif method == "free":
+            distance = value
+        elif method == "surface":
+            distance = surface + bounding
+        else:
+            distance = value + surface + bounding
+        angle_method = (elem.find("angleoffset").get("method", "relative")
+                        if elem.find("angleoffset") is not None else "relative").lower()
+        start = 0.0 if angle_method == "fixed" else math.radians(_num(elem, "angleoffset"))
+        step = 2 * math.pi / count
+
+        copies = [(py + distance * math.cos(start + i * step), pz + distance * math.sin(start + i * step))
+                  for py, pz in parent.offsets for i in range(count)]
+        number = self.numbers.get(id(elem)) if booster else None
+        if booster:
+            self.rocket.stages[number].copies = len(copies)
+        saved = self.stage, self.suffix
+        if booster:
+            self.stage = number
+        items = []
+        for k, (y, z) in enumerate(copies):
+            self.suffix = f" ({k + 1} of {len(copies)})" if len(copies) > 1 else ""
+            self.chains += 1
+            made, _ = self.body_chain(bodies, radii, x0, self.chains, [(y, z)])
+            items.extend(made)
+        self.stage, self.suffix = saved
+        items = _apply_overrides(elem, [], items, x0, total)
+        if booster:
+            for item in items:
+                item.stage = number
+            self.extra_items.extend(items)
+            return [], previous_end
+        return items, previous_end
+
     def fin_set(self, elem, parent, previous_end):
         name = _name(elem)
         count = int(_num(elem, "instancecount", _num(elem, "fincount", 3)))
         thickness = _num(elem, "thickness", 0.003)
         section = _text(elem, "crosssection", "square").lower()
+        tip = sweep = None
         if elem.tag == "trapezoidfinset":
             root = _num(elem, "rootchord")
             tip = _num(elem, "tipchord")
@@ -481,11 +609,13 @@ class _Parser:
         try:
             fins = FinSet(name, count, angle, math.radians(_num(elem, "cant", 0.0)), thickness,
                           section, x, root, radius, np.array(points, dtype=float),
-                          self.roughness(elem))
+                          self.roughness(elem), tip, sweep, parent.segment)
         except ValueError as exc:
             self.warn(str(exc))
             return [], previous_end
+        fins.stage = self.stage
         if parent.segment is not None:
+            fins.y, fins.z = parent.segment.y, parent.segment.z
             self.rocket.fins.append(fins)
 
         density = _density(elem, 630.0)
@@ -495,9 +625,9 @@ class _Parser:
         volume += 2 * (1 - math.pi / 4) * fillet**2 * abs(root)
         mass = density * volume * count
         arm = radius + fins.y_mac
-        y = z = 0.0
+        y, z = fins.y, fins.z
         if count == 1:
-            y, z = arm * math.cos(angle), arm * math.sin(angle)
+            y, z = y + arm * math.cos(angle), z + arm * math.sin(angle)
         own = [MassItem(name, mass, x + fins.x_centroid, y, z,
                         i_axial=mass * (arm**2 + fins.span**2 / 12),
                         i_trans=mass * (arm**2 / 2 + root**2 / 12))]
@@ -557,6 +687,63 @@ def _choose_config(configs, used_ids, wanted):
     if configs:
         return configs[0][0], configs[0][1]
     return "", ""
+
+
+def _stage_tree(rocket_element):
+    """The stages of a design in OpenRocket's order, which is down the tree of components: a set of
+    boosters on a stage comes right after the stage it is on, before the next stage in line.
+    Returns [element, the stage it hangs from or None, is it a booster set] for each, the stages
+    numbered by position."""
+    found = []
+
+    def walk(element, parent):
+        previous = None  # the stage in line above, for stages that are children of the rocket
+        for child in _subcomponents(element):
+            if child.tag in ("stage", "parallelstage"):
+                number = len(found)
+                above = previous if (element is rocket_element and child.tag == "stage") else parent
+                found.append([child, above, child.tag == "parallelstage"])
+                if element is rocket_element and child.tag == "stage":
+                    previous = number
+                walk(child, number)
+            else:
+                walk(child, parent)
+
+    walk(rocket_element, None)
+    return found
+
+
+def _switched_off(rocket_element, config_id):
+    """Numbers of the stages this motor configuration leaves out."""
+    off = set()
+    for config in rocket_element.findall("motorconfiguration"):
+        if config.get("configid") == config_id:
+            for flag in config.findall("stage"):
+                if flag.get("active") == "false" and (flag.get("number") or "").isdigit():
+                    off.add(int(flag.get("number")))
+    return off
+
+
+def _read_stage(element, number, config_id, warnings):
+    """A stage and, from the second on, when it separates from the stage above."""
+    stage = Stage(_name(element), number)
+    if number == 0:
+        return stage
+    event = _text(element, "separationevent", "ejection")
+    altitude = _num(element, "separationaltitude", 200.0)
+    delay = _num(element, "separationdelay", 0.0)
+    for override in element.findall("separationconfiguration"):
+        if override.get("configid") == config_id:
+            event = _text(override, "separationevent", event)
+            altitude = _num(override, "separationaltitude", altitude)
+            delay = _num(override, "separationdelay", delay)
+    event = event.lower().replace("_", "")
+    if event not in SEPARATION_EVENTS:
+        warnings.append(f"stage '{stage.name}' separates at '{event}', which ClusterDuck does "
+                        "not fly: it is never separated")
+        event = "never"
+    stage.separation, stage.separation_altitude, stage.separation_delay = event, altitude, delay
+    return stage
 
 
 def _read_wind_levels(wind, rocket):
@@ -701,68 +888,65 @@ def load_rocket(path, config=None, fill_motor=None):
         rocket.config_name = f"{fill_motor} in every motor mount"
 
     parser = _Parser(rocket, fill_motor)
-    stages = [e for e in _subcomponents(element) if e.tag == "stage"]
     for extra in _subcomponents(element):
         if extra.tag != "stage":
             parser.warn(f"'{_name(extra)}' ({extra.tag}) was ignored")
-    if len(stages) > 1:
-        parser.warn(f"{len(stages)} stages found: they are flown as one body with no separation")
+    # the stages, numbered as OpenRocket numbers them; those this configuration switches off
+    # are left out, with the stages that hang from them
+    tree = _stage_tree(element)
+    off = _switched_off(element, rocket.config_id) - {0}
+    for original, (stage_element, above, _) in enumerate(tree):
+        if above in off:
+            off.add(original)
+    kept = [i for i in range(len(tree)) if i not in off]
+    number_of = {original: number for number, original in enumerate(kept)}
+    for original in sorted(off):
+        if original < len(tree):
+            parser.warn(f"stage {original} ('{_name(tree[original][0])}') is switched off in this "
+                        "motor configuration and is left out")
+    rocket.stages = []
+    for original in kept:
+        stage_element, above, booster = tree[original]
+        stage = _read_stage(stage_element, number_of[original], rocket.config_id, rocket.warnings)
+        stage.parent = number_of.get(above)
+        stage.booster = booster
+        rocket.stages.append(stage)
+        parser.numbers[id(stage_element)] = stage.number
+    in_line = [s.number for s in rocket.stages if not s.booster]
+    for stage in rocket.stages:
+        stage.launch = stage.booster or stage.number == in_line[-1]
+        if stage.booster and stage.number < in_line[-1]:
+            # OpenRocket separates a stage together with every stage numbered after it
+            parser.warn(f"booster set '{stage.name}' is numbered before the stage '"
+                        f"{rocket.stages[in_line[-1]].name}' in line below it; separating it drops "
+                        "that stage as well, as OpenRocket does")
+    stages = [tree[original][0] for original in kept if not tree[original][2]]  # in line
     bodies = []
     for stage in stages:
         for elem in _subcomponents(stage):
             if elem.tag in BODY_TAGS:
                 bodies.append((stage, elem))
-            else:
+            elif elem.tag not in ASSEMBLY_TAGS:
                 parser.warn(f"'{_name(elem)}' ({elem.tag}) was ignored")
     if not bodies:
         raise OrkError("no nose cone or body tubes found")
     radii = _body_radii([b[1] for b in bodies], rocket.warnings)
 
     x = 0.0
-    stage_items = {}
-    for (stage, elem), (fore, aft) in zip(bodies, radii):
-        length = _num(elem, "length")
-        name = _name(elem)
-        shape = "conical" if elem.tag == "bodytube" else _text(elem, "shape", "conical").lower()
-        if elem.tag == "nosecone" and not rocket.segments:
-            rocket.nose_shape = shape
-        default_param = {"ogive": 1.0, "power": 0.5, "parabolic": 1.0}.get(shape, 0.0)
-        param = _num(elem, "shapeparameter", default_param)
-        xs, rs = make_profile(shape, param, length, fore, aft)
-        thickness_text = _text(elem, "thickness", "0.001")
-        thickness = None if thickness_text == "filled" else _num(elem, "thickness", 0.001)
-        segment = BodySegment(elem.tag, name, x, length, xs, rs, thickness, shape, param,
-                              parser.roughness(elem))
-        rocket.segments.append(segment)
-        density = _density(elem, 680.0)
-        own = [_shell_item(name, segment, density)]
-
-        for end, prefix in (("fore", "foreshoulder"), ("aft", "aftshoulder")):
-            shoulder = _num(elem, prefix + "length")
-            sr = _num(elem, prefix + "radius")
-            if shoulder > 0 and sr > 0:
-                st = _num(elem, prefix + "thickness", 0.001)
-                at = x - shoulder if end == "fore" else x + length
-                own.append(_tube(name + " shoulder", density, at, shoulder, sr, st))
-                if _flag(elem, prefix + "capped"):
-                    cap = density * math.pi * sr**2 * st
-                    own.append(_annulus_item(name + " shoulder cap", cap,
-                                             at if end == "fore" else at + shoulder - st,
-                                             st, sr, 0.0))
-
-        outer = float(max(fore, aft))
-        if elem.tag == "bodytube":
-            inner = max(outer - (thickness if thickness is not None else outer), 0.0)
-            parser.mount(elem, x, length, [(0.0, 0.0)], inner)
-        else:
-            inner = max((fore + aft) / 2 - (thickness or 0.0), 0.0)
-        made = parser.children(elem, _Parent(x, length, outer, inner, [(0.0, 0.0)], segment))
-        stage_items.setdefault(stage, []).extend(_apply_overrides(elem, own, made, x, length))
-        x += length
-
-    for stage, items in stage_items.items():
-        front = min(s.x for (st, _), s in zip(bodies, rocket.segments) if st is stage)
-        rocket.mass_items.extend(_apply_overrides(stage, [], items, front, 0.0))
+    for stage in stages:
+        mine = [(elem, pair) for (st, elem), pair in zip(bodies, radii) if st is stage]
+        if not mine:
+            continue
+        parser.stage = parser.numbers[id(stage)]
+        items, made_segments = parser.body_chain([e for e, _ in mine], [p for _, p in mine], x, 0,
+                                                 [(0.0, 0.0)])
+        x = made_segments[-1].x + made_segments[-1].length
+        made = _apply_overrides(stage, [], items, min(s.x for s in made_segments), 0.0)
+        for item in made:
+            item.stage = parser.stage
+        rocket.mass_items.extend(made)
+    rocket.mass_items.extend(parser.extra_items)
+    rocket.slots.sort(key=lambda slot: slot.stage)  # the motors of the top stages come first
 
     if not rocket.slots:
         if parser.mount_count == 0:
@@ -771,8 +955,5 @@ def load_rocket(path, config=None, fill_motor=None):
                        "or fill every mount with --motor NAME")
     if combine(rocket.mass_items).mass <= 0:
         raise OrkError("the estimated structural mass is zero; check materials or use --dry-mass")
-    if len(stages) > 1 and rocket.recovery:
-        parser.warn("every recovery device acts on the whole rocket: the stages do not separate, "
-                    "so the descent is that of one body under all of them")
     _read_simulations(root, rocket)
     return rocket

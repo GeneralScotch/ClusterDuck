@@ -11,12 +11,13 @@ import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from .. import helptext
 from ..weatherdata import SITES, STATIONS, nearest_station, parse_levels, parse_time
 from . import jobs
-from .widgets import MUTED, WARNING_BACKGROUND, px
+from . import theme
+from .theme import px
+from .tooltip import attach
 
-ERROR = "#b00020"
-WARNING = "#7a5200"
 MODEL_CHOICES = (
     ("auto", "Auto", "follow the design"),
     ("basic", "Basic", "one wind at every height"),
@@ -77,7 +78,7 @@ class WeatherDialog(tk.Toplevel):
         for row, (value, name, meaning) in enumerate(MODEL_CHOICES):
             ttk.Radiobutton(choices, text=name, value=value, variable=self.vars["weather"]).grid(
                 row=row, column=0, sticky="w")
-            ttk.Label(choices, text=meaning, foreground=MUTED).grid(row=row, column=1, sticky="w",
+            ttk.Label(choices, text=meaning, style="Muted.TLabel").grid(row=row, column=1, sticky="w",
                                                                     padx=(12, 0))
 
         holder = ttk.Frame(body)
@@ -92,9 +93,12 @@ class WeatherDialog(tk.Toplevel):
         buttons.pack(fill="x", pady=(10, 0))
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(buttons, text="OK", command=self.accept).pack(side="right", padx=6)
-        self.problem_line = ttk.Label(buttons, foreground=ERROR)
+        ttk.Button(buttons, text="Help", command=lambda: tab.app.show_help("weather")).pack(
+            side="right")
+        self.problem_line = ttk.Label(buttons, style="Error.TLabel")
         self.problem_line.pack(side="left")
         self.bind("<Escape>", lambda e: self.destroy())
+        theme.dress(self)
 
         for variable in self.vars.values():
             variable.trace_add("write", lambda *a: self.update_view())
@@ -112,8 +116,8 @@ class WeatherDialog(tk.Toplevel):
     def say(self, key, hint="", warning="", error=""):
         label = self.notes[key]
         text = error or warning or hint
-        label.configure(text=text, foreground=ERROR if error else WARNING if warning else MUTED,
-                        background=WARNING_BACKGROUND if warning and not error else "")
+        label.configure(text=text, style="Error.TLabel" if error
+                        else "Warning.TLabel" if warning else "Muted.TLabel")
         if text:
             label.grid()
         else:
@@ -123,6 +127,7 @@ class WeatherDialog(tk.Toplevel):
         entry = ttk.Entry(parent, textvariable=variable or self.vars[key], width=width)
         entry.bind("<FocusOut>", lambda e: self.leave(key))
         self.entries[key] = entry
+        attach(helptext.SETTINGS.get(key, ""), entry)
         return entry
 
     def _choice(self, parent, key, names, width):
@@ -139,6 +144,7 @@ class WeatherDialog(tk.Toplevel):
             self.vars[key].set(next(k for k, v in current.items() if v == box.get()))
 
         box.bind("<<ComboboxSelected>>", pick)
+        attach(helptext.SETTINGS.get(key, ""), box)
         self.vars[key].trace_add("write", show)
         box.show = show
         show()
@@ -171,9 +177,9 @@ class WeatherDialog(tk.Toplevel):
         for column, text in enumerate(LEVEL_HEADINGS):
             headings.columnconfigure(column, minsize=px(self, 116))
             ttk.Label(headings, text=text).grid(row=0, column=column, sticky="w")
-        background = ttk.Style(self).lookup("TFrame", "background") or None
         self.canvas = tk.Canvas(table, highlightthickness=0, height=px(self, 150),
-                                width=px(self, 500), background=background)
+                                width=px(self, 500))
+        theme.paint(self.canvas, background="bg")
         self.canvas.grid(row=1, column=0, sticky="w")
         bar = ttk.Scrollbar(table, orient="vertical", command=self.canvas.yview)
         bar.grid(row=1, column=1, sticky="ns")
@@ -238,6 +244,7 @@ class WeatherDialog(tk.Toplevel):
         self.hour_box = ttk.Spinbox(when, textvariable=self.hour, from_=0, to=23, format="%02.0f",
                                     wrap=True, width=4)
         self.hour_box.bind("<FocusOut>", lambda e: self.leave("launch_date"))
+        attach(helptext.SETTINGS["launch_date"], self.hour_box)
         self.hour_box.pack(side="left")
         self.now_button = ttk.Button(when, text="Now", width=6, command=self.use_now)
         self.now_button.pack(side="left", padx=(8, 0))
@@ -249,6 +256,8 @@ class WeatherDialog(tk.Toplevel):
                                  values=[DESIGN_SITE] + [v[0] for v in SITES.values()]
                                  + [TYPED_SITE])
         self.site.bind("<<ComboboxSelected>>", lambda e: self.pick_site())
+        attach("Pick a UK club field, the design's own site, or type a latitude and longitude "
+               "below.", self.site)
         row("site", 4, "Launch site", self.site, "site")
         row("lat", 6, "Latitude", self._entry(frame, "lat"), "lat")
         row("lon", 8, "Longitude (east +)", self._entry(frame, "lon"), "lon")
@@ -271,7 +280,8 @@ class WeatherDialog(tk.Toplevel):
             frame, text="Download again, even if this weather is already saved",
             variable=self.redownload)
         self.refresh_box.grid(row=16, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self.online = ttk.Label(frame, text=ONLINE_NOTE, foreground=MUTED,
+        attach(helptext.SETTINGS["weather_refresh"], self.refresh_box)
+        self.online = ttk.Label(frame, text=ONLINE_NOTE, style="Muted.TLabel",
                                 wraplength=px(self, 530), justify="left")
         self.online.grid(row=17, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.rows["refresh"] = [self.refresh_box, self.online]
@@ -502,7 +512,7 @@ class WeatherDialog(tk.Toplevel):
                 typed = (number, column) in self.left and row[column].strip()
                 visible = problem and (("row", number) in self.left
                                        or typed and not problem.startswith("needs"))
-                entry.configure(foreground=ERROR if visible else "")
+                entry.configure(style="Error.TEntry" if visible else "TEntry")
                 if visible and not shown:
                     shown = f"Row {number + 1}: {problem}"
         saved = len(self.conditions.get("wind_levels", ()))

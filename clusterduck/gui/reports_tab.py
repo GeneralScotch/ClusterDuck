@@ -14,9 +14,17 @@ from .. import files
 from ..chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH
 from ..report import draw_time_chart, png_bytes
 from . import jobs
-from .widgets import MUTED, WARNING_BACKGROUND, ImageView, Note, Table, px
+from .widgets import CardRow, ImageView, Note, Table, px
 
 SUMMARY, CHARTS, ROCKET, WORST, RUNS, SETTINGS = range(6)
+# (card title, how the headline row it shows begins)
+HEADLINES = (("Apogee, median", "Apogee, median"),
+             ("Angle of attack, p95", "Largest angle of attack in boost"),
+             ("Lowest static margin, p5", "Lowest static margin"),
+             ("Speed off the rail, p5", "Speed off the rail"),
+             ("Failed flights", "Failed flights"))
+# widgets that use the arrow keys themselves
+ARROW_USERS = ("TEntry", "TCombobox", "TSpinbox", "TScale", "Treeview", "Text", "TNotebook")
 # (row of the switches under the display menu, [(field of files.Layers, what its box says)])
 SWITCHES = (("Band", (("band", "Band"), ("min_max", "Min to max"))),
             ("Lines", (("median", "Median"), ("nominal", "Nominal"), ("worst", "Worst run"))),
@@ -67,7 +75,7 @@ class ReportsTab(ttk.Frame):
         head = ttk.Frame(right)
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(0, weight=1)
-        self.title = ttk.Label(head, text="No report selected", font="TkHeadingFont")
+        self.title = ttk.Label(head, text="No report selected", style="Title.TLabel")
         self.title.grid(row=0, column=0, sticky="w")
         self.actions = []
         for i, (text, command) in enumerate((("Open in browser", self.in_browser),
@@ -76,7 +84,7 @@ class ReportsTab(ttk.Frame):
             button = ttk.Button(head, text=text, command=command, state="disabled")
             button.grid(row=0, column=i, padx=(6, 0))
             self.actions.append(button)
-        self.subtitle = ttk.Label(right, foreground=MUTED, justify="left")
+        self.subtitle = ttk.Label(right, style="Muted.TLabel", justify="left")
         self.subtitle.grid(row=1, column=0, sticky="ew", pady=(2, 6))
         self.subtitle.bind("<Configure>", self._wrap)
 
@@ -97,13 +105,36 @@ class ReportsTab(ttk.Frame):
     def _build_summary(self):
         page = ttk.Frame(self.pages, padding=6)
         page.columnconfigure(0, weight=1)
-        page.rowconfigure(1, weight=1)
-        self.warnings = Note(page, height=3, background=WARNING_BACKGROUND)
+        page.rowconfigure(2, weight=1)
+        self.warnings = Note(page, height=3, warning=True)
         self.warnings.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         self.warnings.grid_remove()
-        self.headline = Table(page, ("Result", "Value", "Detail"), (310, 90, 340), height=12)
-        self.headline.grid(row=1, column=0, sticky="nsew")
+        self.cards = CardRow(page)
+        self.cards.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.cards.grid_remove()
+        self.headline = Table(page, ("Result", "Value", "Detail"), (310, 90, 340), height=6)
+        self.headline.grid(row=2, column=0, sticky="nsew")
         self.pages.add(page, text="Results")
+
+    def _show_cards(self, rows):
+        """The few results looked at first, large; the table below has them all."""
+        found = [(title, row) for title, start in HEADLINES
+                 for row in [next((r for r in rows if r[0].startswith(start)), None)] if row]
+        self.cards.set_titles([title for title, _ in found])
+        for title, row in found:
+            self.cards.cards[title].show(row[1], row[2])
+        if found:
+            self.cards.grid()
+        else:
+            self.cards.grid_remove()
+
+    def arrow(self, by, widget):
+        """Left and right step through the charts, unless the widget in use wants the keys."""
+        if self.pages.index("current") != CHARTS:
+            return
+        if isinstance(widget, tk.Misc) and widget.winfo_class() in ARROW_USERS:
+            return
+        self.step_chart(by)
 
     def _build_charts(self):
         page = ttk.Frame(self.pages, padding=6)
@@ -132,7 +163,7 @@ class ReportsTab(ttk.Frame):
                             command=lambda: self.picture.set_mode(self.zoom.get())).pack(
                                 side="right", padx=(8, 0))
         self._build_switches(page).grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        self.explanation = ttk.Label(page, justify="left", foreground=MUTED)
+        self.explanation = ttk.Label(page, justify="left", style="Muted.TLabel")
         self.explanation.grid(row=3, column=0, sticky="ew", pady=6)
         self.explanation.bind("<Configure>", self._wrap)
         self.picture = ImageView(page, mode="width")
@@ -163,9 +194,9 @@ class ReportsTab(ttk.Frame):
                                       command=lambda key=key: self._switched(key))
                 box.pack(side="left", padx=(0, 12))
                 self.switches[key] = variable, box
-        self.speed_note = ttk.Label(line, foreground=MUTED)  # after the last highlight
+        self.speed_note = ttk.Label(line, style="Muted.TLabel")  # after the last highlight
         self.speed_note.pack(side="left")
-        self.switch_note = ttk.Label(frame, foreground=MUTED, justify="left")
+        self.switch_note = ttk.Label(frame, style="Muted.TLabel", justify="left")
         self.switch_note.grid(row=len(SWITCHES), column=0, columnspan=2, sticky="ew")
         self.switch_note.bind("<Configure>", self._wrap)
         return frame
@@ -269,6 +300,7 @@ class ReportsTab(ttk.Frame):
         else:
             self.warnings.grid_remove()
         self.headline.fill(report.headline)
+        self._show_cards(report.headline)
 
         self.charts = report.charts()
         self.chart_box.configure(values=[c[0] for c in self.charts])

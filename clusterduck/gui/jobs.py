@@ -24,7 +24,8 @@ from ..weatherdata import (OPENROCKET_DEFAULT_SITE, PAST_START, SITES, STATIONS,
 ROOT = cli.ROOT
 RESULTS = os.path.join(ROOT, "results")
 MOTORS = os.path.join(ROOT, "motors")
-EXAMPLE = os.path.join(ROOT, "examples", "demo_cluster.ork")
+EXAMPLES = os.path.join(ROOT, "examples")
+EXAMPLE = os.path.join(EXAMPLES, "demo_cluster.ork")
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,10 @@ FIELDS = (
     Field("Ignition", "ignition_sigma", "Ignition scatter (ms)"),
     Field("Ignition", "ignition_dist", "Distribution", "choice"),
     Field("Ignition", "fail_prob", "Chance a motor fails (%)"),
+    Field("Ignition", "airstart_sigma", "Air-start delay scatter (ms)"),
+    Field("Ignition", "airstart_fail", "Chance an air-start fails (%)"),
+    Field("Ignition", "airstart_max_tilt", "Air-start tilt limit (deg)"),
+    Field("Ignition", "separation_sigma", "Separation delay scatter (ms)"),
     Field("Thrust curve", "noise", "Random noise (%)"),
     Field("Thrust curve", "noise_tau", "Noise time scale (ms)"),
     Field("Thrust curve", "impulse_sigma", "Total impulse scatter (%)"),
@@ -502,6 +507,25 @@ def python_executable():
         if os.path.exists(console):
             return console
     return path
+
+
+def run_progress(line):
+    """(done, total) from a line saying how far the main runs are, else None."""
+    found = re.match(r"\s*Simulating:\s*(\d+)/(\d+)", line)
+    if not found:
+        return None
+    done, total = int(found.group(1)), int(found.group(2))
+    return (done, total) if 0 <= done <= total and total > 0 else None
+
+
+def time_left(done, total, elapsed):
+    """Roughly how long the main runs still need; empty when it cannot be told."""
+    if not 0 < done < total or elapsed <= 0:
+        return ""
+    seconds = elapsed * (total - done) / done
+    if seconds < 90:
+        return f"about {max(seconds, 1):.0f} s of runs left"
+    return f"about {seconds / 60:.0f} min of runs left"
 
 
 class Job:
