@@ -44,7 +44,11 @@ FORECASTS = {"ukv": ("ukmo_uk_deterministic_2km", "Met Office UKV 2 km"),
              "gfs": ("gfs_global", "NOAA GFS")}
 ENSEMBLES = {"ecmwf": ("ecmwf_ifs025_ensemble", "ECMWF ensemble"),
              "gfs": ("ncep_gefs05", "NOAA GFS ensemble")}
-PAST_START = dt.datetime(2022, 3, 1)  # the oldest forecasts the archive holds
+# The first hour each model's past forecasts hold weather over height, checked against the
+# service in December 2026; from there to today there were no gaps at UK sites. The Met Office
+# global model's archive goes back to March 2022, but before this it holds only ground values.
+PAST_FROM = {"ukmo": dt.datetime(2024, 8, 12, 6), "gfs": dt.datetime(2021, 3, 23)}
+PAST_START = min(PAST_FROM.values())  # the oldest past forecast there is
 
 PRESSURE_LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400,
                    375, 350, 325, 300, 275, 250, 225, 200, 175, 150, 125, 100, 70, 50, 40, 30,
@@ -64,7 +68,8 @@ OPENROCKET_DEFAULT_SITE = (28.61, -80.60)  # what a design holds when no site wa
 
 # UK club launch sites: short name -> (name, latitude, longitude). Checked December 2026:
 # ears, mrc and sara are the clubs' own map points for the field (sara's pin is on the moor at
-# about 250 m, as the club states); the rest are a village or postcode near the field.
+# about 250 m, as the club states); mach is its pad, on the old Machrihanish airfield; the rest
+# are a village or postcode near the field.
 SITES = {"ears": ("EARS, Elsworth, Cambridgeshire", 52.2534, -0.0861),
          "mrc": ("Midland Rocketry, Twycross", 52.6639, -1.5274),
          "sara": ("SARA, Fairlie Moor, Ayrshire", 55.7269, -4.8107),
@@ -72,12 +77,14 @@ SITES = {"ears": ("EARS, Elsworth, Cambridgeshire", 52.2534, -0.0861),
          "bishopscourt": ("Ulster Rocketry, Bishopscourt", 54.304, -5.582),
          "gortin": ("Ulster Rocketry, Gortin", 54.718, -7.233),
          "nwr": ("North West Rocketry, Out Rawcliffe", 53.8711, -2.8768),
-         "larf": ("LARF, Heckington, Lincolnshire", 52.98, -0.29)}
+         "larf": ("LARF, Heckington, Lincolnshire", 52.98, -0.29),
+         "mach": ("Machrihanish, Kintyre", 55.436028, -5.690639)}
 
 # Exact launch pad positions, where known: short name -> (latitude, longitude). A pad listed
 # here may have an aerial image in clusterduck/sites/ for the landing map.
-# sara: 55°43'35.8"N 4°48'41.7"W, given by the user in December 2026.
-PADS = {"sara": (55.726611, -4.811583)}
+# sara: 55°43'35.8"N 4°48'41.7"W and mach: 55°26'09.7"N 5°41'26.3"W, given by the user in
+# December 2026.
+PADS = {"sara": (55.726611, -4.811583), "mach": (55.436028, -5.690639)}
 
 
 class WeatherError(ValueError):
@@ -463,6 +470,23 @@ def forecast_choices(model, when, now):
     return ("gfs",)
 
 
+def past_choices(model, when, now):
+    """The models to try for a past forecast, best first: the Met Office global model where
+    its archive has weather over height, NOAA GFS before that or if it has nothing."""
+    if model not in ("auto", "ukmo", "gfs"):
+        raise WeatherError("past weather comes from the ukmo or gfs model")
+    if not PAST_START <= when <= now:
+        raise WeatherError(f"past forecasts run from {PAST_START:%Y-%m-%d} to today; for "
+                           "older launches use a balloon sounding")
+    if model == "auto":
+        return tuple(m for m in ("ukmo", "gfs") if when >= PAST_FROM[m])
+    if when < PAST_FROM[model]:
+        raise WeatherError(f"{FORECASTS[model][1]} past forecasts hold weather over height only "
+                           f"from {PAST_FROM[model]:%Y-%m-%d %H}:00 UTC; choose gfs, or leave the "
+                           "model automatic, for earlier launches")
+    return (model,)
+
+
 def _is_web(address):
     return address.lower().startswith(("http://", "https://"))
 
@@ -550,18 +574,21 @@ def download(request, warnings, get=fetch, now=None):
             return Advanced((profile,), described, stamp), elevation
         raise WeatherError("no forecast could be had. " + "; ".join(problems))
     if source == "past":
-        model = "ukmo" if request.model == "auto" else request.model
-        if model not in ("ukmo", "gfs"):
-            raise WeatherError("past weather comes from the ukmo or gfs model")
-        if not PAST_START <= when <= now:
-            raise WeatherError(f"past forecasts run from {PAST_START:%Y-%m-%d} to today; for "
-                               "older launches use a balloon sounding")
-        ident, name = FORECASTS[model]
-        url = open_meteo_url(PAST_API, ident, latitude, longitude, when,
-                             list(SURFACE) + level_variables(PRESSURE_LEVELS), by_date=True)
-        profiles, elevation = parse_open_meteo(_answer(url, get), when, levels=PRESSURE_LEVELS)
-        described = f"{name} past forecast for {when:%Y-%m-%d %H}:00 UTC at {place}"
-        return Advanced((profiles[0],), described, stamp), elevation
+        problems = []
+        for model in past_choices(request.model, when, now):
+            ident, name = FORECASTS[model]
+            url = open_meteo_url(PAST_API, ident, latitude, longitude, when,
+                                 list(SURFACE) + level_variables(PRESSURE_LEVELS), by_date=True)
+            try:
+                profiles, elevation = parse_open_meteo(_answer(url, get), when,
+                                                       levels=PRESSURE_LEVELS)
+            except WeatherError as exc:
+                problems.append(f"{name}: {exc}")
+                continue
+            warnings.extend(f"not used: {p}" for p in problems)
+            described = f"{name} past forecast for {when:%Y-%m-%d %H}:00 UTC at {place}"
+            return Advanced((profiles[0],), described, stamp), elevation
+        raise WeatherError("no past forecast could be had. " + "; ".join(problems))
     if source == "ensemble":
         model = "ecmwf" if request.model == "auto" else request.model
         if model not in ENSEMBLES:

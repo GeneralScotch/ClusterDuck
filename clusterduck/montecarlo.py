@@ -325,15 +325,25 @@ class Study:
     track: dict = None  # name -> (runs, track_times)
 
 
+def batch_of(s, run):
+    """The numbers of the runs a study flies together with run: its batch."""
+    start = run // s.batch * s.batch
+    return np.arange(start, min(start + s.batch, s.runs + 1))
+
+
+def make_batch(vehicle, s, inputs, ids):
+    """Those runs, ready to fly."""
+    table = build_thrust_table(vehicle, inputs, s, ids)
+    return Batch(vehicle, inputs, table, make_field(s, inputs, ids), s, ids)
+
+
 def run_study(vehicle, s, progress=None):
     inputs = draw_inputs(vehicle, s)
     total = s.runs + 1
     parts = []
     for start in range(0, total, s.batch):
-        ids = np.arange(start, min(start + s.batch, total))
-        table = build_thrust_table(vehicle, inputs, s, ids)
-        batch = Batch(vehicle, inputs, table, make_field(s, inputs, ids), s, ids)
-        parts.append(batch.run())
+        ids = batch_of(s, start)
+        parts.append(make_batch(vehicle, s, inputs, ids).run())
         if progress:
             progress(int(ids[-1]) + 1, total)
 

@@ -133,7 +133,9 @@ class Vehicle:
         self.warnings = list(rocket.warnings)
         slots = rocket.slots
         self.n_motors = len(slots)
+        self.motor_index = np.arange(self.n_motors)  # where its motors are in the whole rocket's
         self.n_stages = rocket.n_stages
+        self.full_mask = (1 << self.n_stages) - 1  # every stage attached, one bit per stage
         self.motor_stage = np.array([s.stage for s in slots], dtype=int)
         stages = rocket.stages or [Stage("rocket", 0)]
         # the stage each hangs from (the one above it, or the one a booster is on), and whether
@@ -208,24 +210,18 @@ class Vehicle:
         self.cd_override = cd
         self._drag_setup()
         self.stacks = [self]
+        self._curves = curves
+        self._by_mask = {self.full_mask: self}
         if stacks and self.n_stages > 1:
             self._build_stacks(curves, cd)
 
     def _build_stacks(self, curves, cd):
         """A vehicle for each way the top of the rocket can fly on after the lower stages leave:
-        stacks[n - 1] is the top n stages. Each has the full stack's calibration of structure
-        mass and CG, so that the stages are consistent with each other."""
-        estimated_mass, estimated_x = self.estimated_struct
-        scale = self.struct_mass / estimated_mass
-        shift = self.struct_x - estimated_x
+        stacks[n - 1] is the top n stages. Other sets of stages (one side booster gone, the
+        other still on) are built by stack() when a flight first needs them."""
         self.stacks = []
         for count in range(1, self.n_stages):
-            top = self.rocket.upper(count)
-            part = Vehicle(top, curves[:len(top.slots)], cd=cd, use_saved=False, stacks=False)
-            part.struct_mass *= scale
-            part.struct_i_axial *= scale
-            part.struct_i_trans *= scale
-            part.struct_x += shift
+            part = self.stack((1 << count) - 1)
             if not part.fins:
                 self.warnings.append(
                     f"after separation the top {count} stage{'s' if count > 1 else ''} "
@@ -233,19 +229,61 @@ class Vehicle:
             self.stacks.append(part)
         self.stacks.append(self)
 
-    def part_properties(self, low, high, fraction):
-        """Mass and CG (x, y, z) of stages low..high-1 on their own, as the difference of two
-        stacks, for propellant fractions of shape (..., n_motors) of the whole rocket."""
-        outer, inner = self.stacks[high - 1], self.stacks[low - 1]
+    def stack(self, mask):
+        """The vehicle made of the stages whose bits are set in mask (bit s for stage s). Each
+        has the full stack's calibration of structure mass and CG, so that the stages are
+        consistent with each other."""
+        mask = int(mask)
+        if mask in self._by_mask:
+            return self._by_mask[mask]
+        numbers = [s for s in range(self.n_stages) if mask >> s & 1]
+        part_rocket = self.rocket.only(numbers)
+        index = np.array([i for i, slot in enumerate(self.rocket.slots) if slot.stage in numbers],
+                         dtype=int)
+        part = Vehicle(part_rocket, [self._curves[i] for i in index], cd=self.cd_override,
+                       use_saved=False, stacks=False)
+        part.motor_index = index
+        estimated_mass, estimated_x = self.estimated_struct
+        scale = self.struct_mass / estimated_mass
+        part.struct_mass *= scale
+        part.struct_i_axial *= scale
+        part.struct_i_trans *= scale
+        part.struct_x += self.struct_x - estimated_x
+        self._by_mask[mask] = part
+        return part
+
+    def leaving(self, stage):
+        """Bit mask of what lets go when stage separates: it and every stage that hangs from
+        it, in line below it or as boosters on it. A booster set beside it stays on."""
+        mask = 1 << stage
+        for s in range(stage + 1, self.n_stages):
+            if mask >> int(self.stage_parent[s]) & 1:
+                mask |= 1 << s
+        return mask
+
+    def _parts(self, stage, before):
+        """The stacks before and after stage leaves a rocket made of the stages in the bit mask
+        before, and the numbers of the stages that leave."""
+        before = int(before)
+        gone = self.leaving(stage) & before
+        return (self.stack(before), self.stack(before & ~gone),
+                [s for s in range(self.n_stages) if gone >> s & 1])
+
+    def part_properties(self, stage, before, fraction):
+        """Mass and CG (x, y, z) of what leaves when stage separates from the stages in the
+        bit mask before, on its own, as the difference of two stacks, for propellant fractions
+        of shape (..., n_motors) of the whole rocket."""
+        outer, inner, _ = self._parts(stage, before)
         fraction = np.asarray(fraction)
-        m1, x1, y1, z1 = outer.mass_properties(fraction[..., :outer.n_motors])[:4]
-        m0, x0, y0, z0 = inner.mass_properties(fraction[..., :inner.n_motors])[:4]
+        m1, x1, y1, z1 = outer.mass_properties(fraction[..., outer.motor_index])[:4]
+        m0, x0, y0, z0 = inner.mass_properties(fraction[..., inner.motor_index])[:4]
         mass = np.maximum(m1 - m0, 1e-9)
         return (mass, (m1 * x1 - m0 * x0) / mass, (m1 * y1 - m0 * y0) / mass,
                 (m1 * z1 - m0 * z0) / mass)
 
-    def stream_cda(self, low, high, speed=50.0):
-        """Drag coefficient times area of stages low..high-1 flying nose first on their own: what
+    def stream_cda(self, stage, before, speed=50.0):
+        """Drag coefficient times area of what leaves at stage's separation (from the stages in
+        the bit mask before) flying nose first on its own: what
         they add to the stack above them (found from two stacks), and their exposed flat front.
         Taken at one speed in sea level air; it hardly changes below Mach 0.5."""
         def area(part):
@@ -255,34 +293,37 @@ class Vehicle:
 
         # The flat front of each body in these stages: the fore end of its foremost segment, so
         # the mouth of an interstage cone, a whole open body tube and nothing for a nose cone.
+        outer, inner, gone = self._parts(stage, before)
         foremost = {}
         for seg in self.rocket.segments:
-            if low <= seg.stage < high and (seg.chain not in foremost
+            if seg.stage in gone and (seg.chain not in foremost
                                             or seg.x < foremost[seg.chain].x):
                 foremost[seg.chain] = seg
         front = sum(math.pi * seg.fore_radius ** 2 for seg in foremost.values())
-        return max(area(self.stacks[high - 1]) - area(self.stacks[low - 1]), 0.0) + FRONT_FACE_CD * front
+        return max(area(outer) - area(inner), 0.0) + FRONT_FACE_CD * front
 
-    def stage_margin(self, low, high, x_cg):
-        """Static margin, in calibres, of stages low..high-1 flying alone with their CG at
+    def stage_margin(self, stage, before, x_cg):
+        """Static margin, in calibres, of what leaves at stage's separation (from the stages in
+        the bit mask before) flying alone with its CG at
         x_cg (an array): their normal force and centre of pressure are what they add to the
         stack above them. Negative when they cannot fly nose first and will tumble."""
         mach = np.array([0.1])
         force, moment = 0.0, 0.0
-        for count, sign in ((high, 1.0), (low, -1.0)):
-            part = self.stacks[count - 1]
+        outer, inner, gone = self._parts(stage, before)
+        for part, sign in ((outer, 1.0), (inner, -1.0)):
             cna, x_cp, _ = part.stability_terms(mach, 0.0, 0.0)
             force += sign * float(cna[0]) * part.area
             moment += sign * float(cna[0]) * part.area * float(x_cp[0])
-        radius = max(float(s.rs.max()) for s in self.rocket.segments if low <= s.stage < high)
+        radius = max(float(s.rs.max()) for s in self.rocket.segments if s.stage in gone)
         if force <= 1e-9:
             return np.full(np.shape(x_cg), -1.0)
         return (moment / force - np.asarray(x_cg)) / (2 * radius)
 
     PITCH_SINES = np.linspace(0.0, 1.0, 21)
 
-    def part_pitch(self, low, high, x_cg, fraction):
-        """What turns and pushes stages low..high-1 flying alone, at low Mach as in stage_margin,
+    def part_pitch(self, stage, before, x_cg, fraction):
+        """What turns and pushes what leaves at stage's separation (from the stages in the bit
+        mask before) flying alone, at low Mach as in stage_margin,
         tabled over the sine of the angle of attack (PITCH_SINES): the normal force coefficient
         per unit sine times reference area (m^2; with the body cross-flow and fin stall, so the
         normal force is q * this * sin(alpha)) and its centre of pressure (m from the nose); and
@@ -291,8 +332,8 @@ class Vehicle:
         mach = np.array([0.1])
         sines = self.PITCH_SINES
         force, moment = np.zeros(len(sines)), np.zeros(len(sines))
-        for count, sign in ((high, 1.0), (low, -1.0)):
-            part = self.stacks[count - 1]
+        outer, inner, _ = self._parts(stage, before)
+        for part, sign in ((outer, 1.0), (inner, -1.0)):
             for i, s in enumerate(sines):
                 cna, x_cp, _ = part.stability_terms(mach, float(s), 0.0)
                 force[i] += sign * float(cna[0]) * part.area
@@ -302,18 +343,19 @@ class Vehicle:
         force = np.maximum(force, 0.0)
         inertia = 0.0
         fraction = np.asarray(fraction)
-        for count, sign in ((high, 1.0), (low, -1.0)):
-            stack = self.stacks[count - 1]
-            m, x, _, _, _, i_trans = stack.mass_properties(fraction[..., :stack.n_motors])
+        for stack, sign in ((outer, 1.0), (inner, -1.0)):
+            m, x, _, _, _, i_trans = stack.mass_properties(fraction[..., stack.motor_index])
             inertia = inertia + sign * (i_trans + m * (x - np.asarray(x_cg)) ** 2)
         return force, x_cp, np.maximum(inertia, 1e-6)
 
-    def tumble_cda(self, low, high):
-        """Drag coefficient times area of stages low..high-1 tumbling after they separate."""
+    def tumble_cda(self, stage, before):
+        """Drag coefficient times area of what leaves at stage's separation (from the stages in
+        the bit mask before) tumbling after it separates."""
         rocket = self.rocket
-        body = sum(s.planform_area for s in rocket.segments if low <= s.stage < high)
+        gone = self._parts(stage, before)[2]
+        body = sum(s.planform_area for s in rocket.segments if s.stage in gone)
         fins = sum(f.area * TUMBLE_FIN_EFFECT[min(max(f.count, 1), 6)]
-                   for f in rocket.fins if low <= f.stage < high)
+                   for f in rocket.fins if f.stage in gone)
         return TUMBLE_CD_FIN * fins + TUMBLE_CD_BODY * body
 
     def guided_travel(self, rail_length):

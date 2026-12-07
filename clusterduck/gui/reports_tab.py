@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import files, helptext
 from ..chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH
-from ..report import draw_time_chart, figure_landing_map, png_bytes
+from ..report import draw_time_chart, figure_landing_heatmap, figure_landing_map, png_bytes
 from . import jobs
 from .tooltip import attach
 from .widgets import CardRow, ImageView, Note, Table, px
@@ -33,7 +33,6 @@ SWITCHES = (("Band", (("band", "Band"), ("min_max", "Min to max"))),
             ("", (("transonic", f"Transonic (Mach {TRANSONIC_MACH:g} to {SUPERSONIC_MACH:g})"),
                   ("supersonic", f"Supersonic (over Mach {SUPERSONIC_MACH:g})"))),
             ("Landing", (("sigma", "1σ / 2σ areas"),)))
-NO_HEATMAP = "None"
 
 
 
@@ -204,9 +203,9 @@ class ReportsTab(ttk.Frame):
                 self.speed_note = ttk.Label(line, style="Muted.TLabel")  # after the last highlight
                 self.speed_note.pack(side="left")
             elif title == "Landing":
-                heat_label = ttk.Label(line, text="Heatmap")
+                heat_label = ttk.Label(line, text="Heatmap stage")
                 heat_label.pack(side="left")
-                self.heatmap_box = ttk.Combobox(line, values=[NO_HEATMAP], state="disabled",
+                self.heatmap_box = ttk.Combobox(line, values=["Rocket"], state="disabled",
                                                 width=24)
                 self.heatmap_box.current(0)
                 self.heatmap_box.pack(side="left", padx=(8, 0))
@@ -353,7 +352,7 @@ class ReportsTab(ttk.Frame):
         self.chart_box.current(index)
         data = self._chart_data() if name in files.SWITCHABLE else None
         why = None
-        if name == "landing_map" and data is not None and data.landing is None:
+        if name in files.MAP_CONTROLS and data is not None and data.landing is None:
             data, why = None, "this report was made without the landing positions"
         self._set_switches(name, data, why)
         redrawable = data is not None and "band" in files.SWITCHABLE[name]
@@ -425,7 +424,9 @@ class ReportsTab(ttk.Frame):
         elif name == "worst_run":
             note = "Only the highlights can be switched on this chart."
         elif name == "landing_map":
-            note = "Only the landing switches change this chart."
+            note = "Only the 1σ / 2σ switch changes this chart."
+        elif name == "landing_heatmap":
+            note = "Pick the stage to show with Heatmap stage."
         self.speed_note.configure(text=speed_note)
         self.switch_note.configure(text=note)
         if note:
@@ -434,16 +435,16 @@ class ReportsTab(ttk.Frame):
             self.switch_note.grid_remove()
 
     def _set_heatmap(self, data):
-        """Offer a heatmap of each stage of the report shown, or none without its data."""
+        """Offer each stage of the report shown for the heatmap chart; greyed out elsewhere."""
         names = [str(n) or "Rocket" for n in data.landing.names] if data is not None else []
-        if self.layers.heatmap >= len(names) and data is not None:
-            self.layers = replace(self.layers, heatmap=-1)  # a stage this rocket does not have
-        self.heatmap_box.configure(values=[NO_HEATMAP] + names,
+        if data is not None and not 0 <= self.layers.heatmap < len(names):
+            self.layers = replace(self.layers, heatmap=0)  # a stage this rocket does not have
+        self.heatmap_box.configure(values=names or ["Rocket"],
                                    state="readonly" if names else "disabled")
-        self.heatmap_box.current(self.layers.heatmap + 1 if names else 0)
+        self.heatmap_box.current(self.layers.heatmap if names else 0)
 
     def _picked_heatmap(self, event=None):
-        self.layers = replace(self.layers, heatmap=self.heatmap_box.current() - 1)
+        self.layers = replace(self.layers, heatmap=max(self.heatmap_box.current(), 0))
         self._redraw()
 
     def _say_band(self):
@@ -486,9 +487,9 @@ class ReportsTab(ttk.Frame):
         self.update_idletasks()  # show the ticked box before the second or so of drawing
         try:
             if name == "landing_map":
-                heatmap = self.layers.heatmap if self.layers.heatmap >= 0 else None
-                return png_bytes(figure_landing_map(data.landing, sigma=self.layers.sigma,
-                                                    heatmap=heatmap))
+                return png_bytes(figure_landing_map(data.landing, sigma=self.layers.sigma))
+            if name == "landing_heatmap":
+                return png_bytes(figure_landing_heatmap(data.landing, self.layers.heatmap))
             return png_bytes(draw_time_chart(name, data, self.layers))
         finally:
             window.configure(cursor="")

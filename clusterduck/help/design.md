@@ -6,7 +6,7 @@ This is where you choose the rocket. ClusterDuck reads an OpenRocket `.ork` file
 
 - **Browse…** picks a `.ork` file. You can also drag a `.ork` file onto the window.
 - **Find on this computer…** searches your folders for designs.
-- **Open example…** opens a file picker in the `examples` folder, which holds ready-made designs: a single motor, clusters of four and seven, an air-start, a two-stage and a dual-deploy rocket.
+- **Open example…** opens a file picker in the `examples` folder, which holds ready-made designs: a single motor, clusters of four and seven, an air-start, a two-stage and a dual-deploy rocket, and `hydra`, a two-stage cluster with side boosters.
 - *File*, then *Open recent* lists the designs you opened lately.
 - **Reload** reads the file again after you change it in OpenRocket. ClusterDuck also notices a changed file when you come back to this tab or press *Run simulation*.
 

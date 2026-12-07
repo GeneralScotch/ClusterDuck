@@ -12,13 +12,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from matplotlib.image import AxesImage  # noqa: E402
+from matplotlib.contour import ContourSet  # noqa: E402
 from matplotlib.patches import Ellipse  # noqa: E402
 
 from clusterduck import chartdata, files  # noqa: E402
 from clusterduck.chartdata import ChartData, landing_of  # noqa: E402
-from clusterduck.report import (SIGMA_SHARE, figure_landing_map, landing_density,  # noqa: E402
-                                plt, sigma_ellipse, stage_colour, write_report)
+from clusterduck.report import (HEAT_LEVELS, SIGMA_SHARE, figure_landing_heatmap,  # noqa: E402
+                                figure_landing_map, landing_density, plt, sigma_ellipse,
+                                stage_colour, write_report)
 from matplotlib.colors import to_rgb  # noqa: E402
 from test_staging import fly, two_stage  # noqa: E402
 
@@ -113,15 +114,25 @@ class TwoStages(unittest.TestCase):
         self.assertFalse([p for p in ax.patches if isinstance(p, Ellipse)])
         self.assertFalse([t for t in ax.get_legend().get_texts() if "σ" in t.get_text()])
 
-    def test_a_heatmap_for_each_stage(self):
+    def test_the_landing_map_has_no_heatmap(self):
+        ax = figure_landing_map(self.landing).axes[0]
+        self.assertFalse(ax.images)
+        self.assertFalse([c for c in ax.collections if isinstance(c, ContourSet)])
+
+    def test_a_graded_heatmap_chart_for_each_stage(self):
         for k in (0, 1):
-            ax = figure_landing_map(self.landing, heatmap=k).axes[0]
-            heat = [i for i in ax.images if isinstance(i, AxesImage)]
-            self.assertEqual(len(heat), 1)
-            colour = heat[0].get_cmap()(0.6)[:3]
-            self.assertEqual(np.argmax(colour), np.argmax(to_rgb(stage_colour(k))))
+            fig = figure_landing_heatmap(self.landing, k)
+            ax, scale = fig.axes  # the map and its colour scale
+            bands = [c for c in ax.collections if isinstance(c, ContourSet) and c.filled]
+            self.assertEqual(len(bands), 1)
+            np.testing.assert_allclose(bands[0].levels, HEAT_LEVELS)
+            low, high = bands[0].cmap(0.0)[:3], bands[0].cmap(1.0)[:3]
+            self.assertGreater(sum(low), sum(high) + 1.0)  # light where few land, dark where most
+            self.assertIn("concentration", scale.get_ylabel())
+            self.assertEqual(ax.get_title(loc="left"), f"{self.landing.names[k]} landing concentration")
+            # no landing points over the shading: only the nominal landing and the pad
             legend = [t.get_text() for t in ax.get_legend().get_texts()]
-            self.assertIn(f"{self.landing.names[k]} heatmap (darker: more landings)", legend)
+            self.assertEqual(legend, [f"{self.landing.names[k]} nominal landing", "launch pad"])
             self.assertEqual(ax.get_aspect(), 1.0)
 
     def test_the_landing_positions_are_saved_with_the_chart_data(self):
@@ -139,19 +150,23 @@ class TwoStages(unittest.TestCase):
             path = write_report(folder, self.vehicle, self.study)
             with open(path, encoding="utf-8") as handle:
                 text = handle.read()
-            for k in (0, 1):
-                self.assertTrue(os.path.isfile(os.path.join(folder, f"landing_heatmap_{k}.png")))
-                self.assertIn(f"alt='landing_heatmap_{k}' data-heatmap='landing_map'", text)
+            for name in ("landing_heatmap", "landing_heatmap_1"):
+                self.assertTrue(os.path.isfile(os.path.join(folder, f"{name}.png")))
+            self.assertIn("alt='landing_heatmap_1' data-heatmap='landing_heatmap'", text)
+            self.assertIn("<h2>Landing concentration</h2>", text)
             self.assertIn("about 39 % of each stage's landings (1σ)", text)
             names = [c[2] for c in files.parse_report(path).charts()]
         self.assertIn("landing_map", names)
-        self.assertFalse([n for n in names if n.startswith("landing_heatmap")])
+        self.assertIn("landing_heatmap", names)  # the GUI redraws it for the booster
+        self.assertNotIn("landing_heatmap_1", names)
 
     def test_only_the_usual_map_is_stored_in_the_report(self):
         layers = files.Layers()
         self.assertEqual(files.stored_view("landing_map", layers), "all")
         self.assertIsNone(files.stored_view("landing_map", files.Layers(sigma=False)))
-        self.assertIsNone(files.stored_view("landing_map", files.Layers(heatmap=0)))
+        self.assertEqual(files.stored_view("landing_map", files.Layers(heatmap=1)), "all")
+        self.assertEqual(files.stored_view("landing_heatmap", layers), "all")
+        self.assertIsNone(files.stored_view("landing_heatmap", files.Layers(heatmap=1)))
 
 
 class OneStage(unittest.TestCase):
@@ -161,11 +176,13 @@ class OneStage(unittest.TestCase):
         study = fly(vehicle, runs=12, descent=True, wind=4.0, wind_sigma=2.0)
         landing = landing_of(vehicle, study)
         self.assertEqual(list(landing.names), [""])
-        ax = figure_landing_map(landing, heatmap=0).axes[0]
+        ax = figure_landing_map(landing).axes[0]
         legend = [t.get_text() for t in ax.get_legend().get_texts()]
         self.assertIn("1σ area (≈39 % of landings)", legend)
-        self.assertIn("heatmap (darker: more landings)", legend)
         self.assertFalse(ax.texts)
+        heat = figure_landing_heatmap(landing).axes[0]
+        self.assertEqual(heat.get_title(loc="left"), "Landing concentration")
+        self.assertIn("nominal landing", [t.get_text() for t in heat.get_legend().get_texts()])
         plt.close("all")
 
     def test_no_landing_data_without_the_descent(self):

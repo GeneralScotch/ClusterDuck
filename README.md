@@ -26,8 +26,8 @@ margin at liftoff (flagged below 1 calibre), and has a *Run simulation* button.
 The *File* menu opens designs, including recent ones. *Dark mode* (the box in the
 strip, or the *View* menu) switches to dark greys and is remembered; charts and
 the rocket drawing stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run,
-Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1, 2 and
-3 for the tabs, F1 for help.
+Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 4
+for the tabs, F1 for help.
 
 The *File* menu also saves your work, in the `simulations` folder by default:
 
@@ -39,15 +39,38 @@ The *File* menu also saves your work, in the `simulations` folder by default:
   `simulations/opened/` and opens the design from there, so a simulation file can
   be moved to another computer.
 
-The window has three tabs: **Design** (open a `.ork` file and check its mass, balance
-and thrust curves), **Simulate** (the settings and the *Run simulation* button) and
-**Reports** (every report under `results`).
+The window has four tabs: **Design** (open a `.ork` file and check its mass, balance
+and thrust curves), **Simulate** (the settings and the *Run simulation* button),
+**Reports** (every report under `results`) and **View** (a 3D replay of a report).
 
 **Help is built in.** Press **F1** for the page about the tab you are on, or open
 the *Help* menu: getting started, every setting, the weather models, how to read the
 charts, troubleshooting and a glossary. Hover over a setting for a line about it,
 and use the **?** beside each group of settings or in the Weather window. This
 README covers the setup, the command line and the method.
+
+## View
+
+The **View** tab replays one flight of the report open on the Reports tab in
+3D: the run nearest the median apogee, time to apogee and landing point. It is made
+only when you press *Create animation*, and shows every ignition, burnout,
+separation and parachute, with a camera for each stage and booster, one beside the
+pad and one over the whole flight, play and pause, speeds from 0.1x to 50x, and an
+information bar with the motors, attitude, event timeline, speed and altitude.
+The *Graphics* menu sets the quality and switches single things on and off.
+
+With a launch site, the ground round it is drawn in 3D: heights from the
+[Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on Amazon's public
+data and pictures from Esri World Imagery, downloaded when the animation is made.
+Asking for them tells those services roughly where the site is. The ground is only
+to look at: the simulation lands everything at the pad's height.
+
+The 3D picture uses OpenGL as Windows provides it, so it needs Windows; nothing
+extra is installed. The data can be made anywhere:
+
+```powershell
+python -m clusterduck --animate results/myrocket
+```
 
 ## Command line
 
@@ -82,6 +105,9 @@ python -m clusterduck myrocket.ork --info
   `airstart_I284W_2xH128W` (outboard motors lit at the centre motor's burnout),
   `two_stage_I435T_I284W` and `dual_deploy_K1100T` (drogue at apogee, main at
   250 m). `python tools/make_examples.py` rewrites them.
+- `hydra.ork`: a two-stage cluster with two side boosters (9 x I200W core,
+  3 x I200W sustainer, 3 x H128W in each side booster), dual deploy on every
+  part. It carries OpenRocket's saved flight to compare against.
 - `stress/`: the stress-test rockets, some of them unstable on purpose.
 
 ## Thrust curves
@@ -161,7 +187,7 @@ and `--turbulence` are not used.
 |---|---|---|
 | `forecast` (default) | [Open-Meteo](https://open-meteo.com): the Met Office UKV 2 km model up to 2 days ahead (its global model above 6 km), the Met Office global model up to 7 days, then NOAA GFS | site |
 | `ensemble` | the ECMWF ensemble (51 members), or NOAA's (31) with `--weather-model gfs`; each run flies one member | site |
-| `past` | what was forecast for a past time, from March 2022 | site and date |
+| `past` | what was forecast for a past time, back to 23 March 2021: the Met Office global model from 12 August 2024 (its archive has no weather over height before then), NOAA GFS for earlier dates or when the Met Office one is missing; `--weather-model` picks one | site and date |
 | `sounding` | a [University of Wyoming](https://weather.uwyo.edu/upperair/sounding.html) balloon ascent at 00 or 12 UTC from Lerwick, Albemarle, Watnall, Camborne, Herstmonceux or Castor Bay (the nearest, or `--station`); or a web address or saved page given with `--weather-file` | site, station or file |
 | `custom` | a CSV file with `altitude_m` (above sea level) and any of `temperature_c`, `pressure_hpa`, and `wind_speed_ms` with `wind_from_deg` | `--weather-file` |
 | `saved` | the `weather.json` an earlier run left behind | `--weather-file` |
@@ -181,8 +207,8 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
   means now.
 * The site is `--lat` and `--lon`, else the design's. `--site` picks a UK club
   field instead: `ears` (Elsworth), `mrc` (Twycross), `sara` (Fairlie Moor),
-  `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe) or `larf`
-  (Heckington); the Weather window lists the same sites. Some of these points
+  `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
+  (Heckington) or `mach` (Machrihanish); the Weather window lists the same sites. Some of these points
   are a postcode or village, so near the field but not on it. A design still at
   OpenRocket's default site, in Florida, is refused until you give one. If
   neither you nor the design gives a launch altitude, the weather model's ground
@@ -230,6 +256,8 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 `results/<design>/` contains `report.html`, every chart as a PNG and `runs.csv`
 (inputs and results of each run; run 0 is the nominal flight without scatter).
 Advanced weather adds `weather.json`, and an ensemble a `weather_member` column.
+`replay.npz` holds what is needed to fly a run again for the [animation](#view),
+which adds `animation.npz` and, with a launch site, `terrain.npz`.
 
 * **Centre of thrust:** its path across the motor face, snapshots at fixed
   instants, its distance from the centre of gravity, the resulting moment and
@@ -395,9 +423,11 @@ and `--ignition-sigma` and `--fail-prob` act on every motor separately.
   and chance of failing; a booster that waits for an event follows the air-start
   options above. A set leaves at its separation event plus delay (`--separation-sigma`
   scatters it), the rocket left behind flies on from its own centre of gravity, and
-  the set lands on the landing map. As in OpenRocket, separating a stage lets go of
-  every stage numbered after it, so a booster set numbered before a stage in line
-  below it brings a warning. A core that waits for an ejection charge or burnout
+  the set lands on the landing map. Separating a stage lets go of it and every stage
+  that hangs from it, but not a booster set beside it: two sets on one core each leave
+  and land on their own. OpenRocket lets go of every stage numbered after it instead, so
+  a booster set numbered before a stage in line below it brings a warning that the two
+  programs will differ there. A core that waits for an ejection charge or burnout
   waits for the first of the stages that hang from it.
 * **Pods** stay on their stage for the whole flight; their motors light on the pad or
   at their own event.

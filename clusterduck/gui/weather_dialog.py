@@ -15,6 +15,7 @@ from .. import helptext
 from ..weatherdata import SITES, STATIONS, nearest_station, parse_levels, parse_time
 from . import jobs
 from . import theme
+from .datepicker import DateBox
 from .theme import px
 from .tooltip import attach
 
@@ -28,7 +29,7 @@ SOURCE_HELP = {
     "forecast": "Open-Meteo: the Met Office UKV up to 2 days ahead, its global model up to 7, "
                 "then NOAA GFS.",
     "ensemble": "Many forecasts at once; each run of the simulation flies one of them.",
-    "past": "What was forecast for a time in the past (from March 2022).",
+    "past": "What was forecast for a time in the past, back to 23 March 2021.",
     "sounding": "A University of Wyoming balloon ascent at 00 or 12 UTC.",
     "custom": "A CSV file with altitude_m (above sea level) and any of temperature_c, "
               "pressure_hpa, wind_speed_ms with wind_from_deg.",
@@ -238,7 +239,11 @@ class WeatherDialog(tk.Toplevel):
         date, hour = jobs.split_date(launch_date)
         self.date, self.hour = tk.StringVar(value=date), tk.StringVar(value=hour)
         when = ttk.Frame(frame)
-        self.date_box = self._entry(when, "launch_date", 12, self.date)
+        self.date_box = DateBox(when, self.date, limits=lambda: jobs.date_limits(self.values()),
+                                today=lambda: jobs.utc_now().date())
+        self.date_box.bind("<FocusOut>", lambda e: self.leave("launch_date"), add="+")
+        self.entries["launch_date"] = self.date_box
+        attach(helptext.SETTINGS["launch_date"], self.date_box)
         self.date_box.pack(side="left")
         ttk.Label(when, text="hour").pack(side="left", padx=(8, 4))
         self.hour_box = ttk.Spinbox(when, textvariable=self.hour, from_=0, to=23, format="%02.0f",
@@ -263,7 +268,8 @@ class WeatherDialog(tk.Toplevel):
         row("lon", 8, "Longitude (east +)", self._entry(frame, "lon"), "lon")
 
         row("model", 10, "Forecast model",
-            self._choice(frame, "weather_model", jobs.MODEL_NAMES["forecast"], 40))
+            self._choice(frame, "weather_model", jobs.MODEL_NAMES["forecast"], 40),
+            "weather_model")
         self.model_box = self.rows["model"][1]
 
         stations = {"": NEAREST}
@@ -551,12 +557,14 @@ class WeatherDialog(tk.Toplevel):
                 else:
                     widget.grid_remove()
         for name, note in (("date", "launch_date"), ("site", "site"), ("lat", "lat"),
-                           ("lon", "lon"), ("station", "station"), ("file", "weather_file")):
+                           ("lon", "lon"), ("model", "weather_model"), ("station", "station"),
+                           ("file", "weather_file")):
             if name not in shown:
                 self.say(note)
         self.say("weather_source", SOURCE_HELP.get(source, ""))
         if "model" in shown:
             self.model_box.show()  # the list depends on the source
+            self.say("weather_model", *jobs.model_note(form))
         file = form["weather_file"].strip()
         web = file.lower().startswith(("http://", "https://"))
         from_file = source == "sounding" and bool(file)

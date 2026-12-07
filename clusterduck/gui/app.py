@@ -1,4 +1,4 @@
-"""The main window: Design, Simulate and Reports tabs."""
+"""The main window: Design, Simulate, Reports and View tabs."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import helptext, safety
 from . import jobs, prefs, recent, saved, theme
+from .animation_tab import AnimationTab
 from .design_tab import DesignTab
 from .header import Header
 from .help_window import HelpWindow
@@ -56,15 +57,17 @@ class App(tk.Tk):
             self.new_link.pack(side="left", padx=(8, 0))
             self.new_link.bind("<Button-1>", lambda e: self.show_help("start"))
 
-        self.design = self.simulate = self.reports = self.header = None
+        self.design = self.simulate = self.reports = self.animation = self.header = None
         self.tabs = ttk.Notebook(self, padding=4)
         self.tabs.pack(fill="both", expand=True)
         self.design = DesignTab(self.tabs, self)
         self.simulate = SimulateTab(self.tabs, self)
         self.reports = ReportsTab(self.tabs, self)
+        self.animation = AnimationTab(self.tabs, self)
         self.tabs.add(self.design, text="  1  Design  ")
         self.tabs.add(self.simulate, text="  2  Simulate  ")
         self.tabs.add(self.reports, text="  3  Reports  ")
+        self.tabs.add(self.animation, text="  4  View  ")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.header = Header(self)
         self.header.pack(side="top", fill="x", before=self.tabs)
@@ -105,6 +108,9 @@ class App(tk.Tk):
     def show_reports(self):
         self.tabs.select(self.reports)
 
+    def show_animation(self):
+        self.tabs.select(self.animation)
+
     def show_report(self, path):
         self.reports.refresh()
         if self.reports.open_report(path):
@@ -116,6 +122,8 @@ class App(tk.Tk):
             self.design.reload_if_changed()  # rocket overrides may have been edited
         elif self.tabs.select() == str(self.reports):
             self.reports.refresh()
+        elif self.tabs.select() == str(self.animation):
+            self.animation.refresh()
 
     def help_topic(self):
         """The help page for what the user is looking at: the open window, else the tab."""
@@ -124,7 +132,7 @@ class App(tk.Tk):
             return "weather"
         tab = self.tabs.select()
         for name, page in (("design", self.design), ("simulate", self.simulate),
-                           ("reports", self.reports)):
+                           ("reports", self.reports), ("animation", self.animation)):
             if tab == str(page):
                 return helptext.TAB_TOPICS[name]
         return "start"
@@ -203,7 +211,7 @@ class App(tk.Tk):
 
         view = tk.Menu(self, tearoff=False)
         pages = (("Design", self.show_design), ("Simulate", self.show_simulation),
-                 ("Reports", self.show_reports))
+                 ("Reports", self.show_reports), ("View", self.show_animation))
         for number, (label, action) in enumerate(pages, start=1):
             view.add_command(label=label, accelerator=f"Ctrl+{number}",
                              command=self._when_free(action))
@@ -234,17 +242,32 @@ class App(tk.Tk):
         keys = {"<Control-o>": self.open_design, "<Control-r>": self.run_simulation,
                 "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
                 "<Control-Key-1>": self.show_design, "<Control-Key-2>": self.show_simulation,
-                "<Control-Key-3>": self.show_reports, "<Control-d>": self.toggle_dark}
+                "<Control-Key-3>": self.show_reports, "<Control-Key-4>": self.show_animation,
+                "<Control-d>": self.toggle_dark}
         self.bind_all("<F1>", lambda e: self.show_help())
         for key, action in keys.items():
             action = self._when_free(action)
             self.bind_all(key, lambda e, action=action: action())
         for key, by in (("<Left>", -1), ("<Right>", 1)):
             self.bind_all(key, lambda e, by=by: self._arrow(by, e.widget))
+        self.bind_all("<space>", lambda e: self._space(e.widget))
 
     def _arrow(self, by, widget):
         if self.grab_current() is None and self.tabs.select() == str(self.reports):
             self.reports.arrow(by, widget)
+        elif self._on_animation(widget):
+            self.animation.arrow(by, widget)
+
+    def _space(self, widget):
+        """Play or pause the animation."""
+        if self._on_animation(widget):
+            self.animation.space(widget)
+
+    def _on_animation(self, widget):
+        """Whether a key was pressed in this window with the View tab showing."""
+        top = getattr(widget, "winfo_toplevel", None)
+        return (self.grab_current() is None and self.tabs.select() == str(self.animation)
+                and (top is None or top() is self))
 
     def toggle_dark(self):
         self.dark.set(not self.dark.get())
@@ -396,6 +419,7 @@ class App(tk.Tk):
                                        "Stop the running simulation and close?", parent=self):
                 return
             self.simulate.cancel()
+        self.animation.cancel()
         self.destroy()
 
     def report_callback_exception(self, kind, value, trace):

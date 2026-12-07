@@ -22,6 +22,7 @@ TOPICS = (
     ("simulate", "The Simulate tab"),
     ("weather", "Weather"),
     ("reports", "Reports and charts"),
+    ("animation", "The View tab"),
     ("recovery", "Recovery and descent"),
     ("staging", "Staging and boosters"),
     ("curves", "Thrust curves"),
@@ -32,7 +33,8 @@ TOPICS = (
     ("glossary", "Glossary"),
 )
 TITLES = dict(TOPICS)
-TAB_TOPICS = {"design": "design", "simulate": "simulate", "reports": "reports"}
+TAB_TOPICS = {"design": "design", "simulate": "simulate", "reports": "reports",
+              "animation": "animation"}
 
 # One or two sentences for each setting: what it does and what the blank or usual value means.
 # The Simulate and Weather windows show these as tooltips and the Simulate page lists them.
@@ -140,8 +142,8 @@ SETTINGS = {
                     "address), depending on the source.",
     "weather_model": "Which forecast model to use. Automatic picks the best one for the "
                      "date and place.",
-    "launch_date": "When the rocket will fly, in UTC, as year-month-day and hour. Blank "
-                   "means now.",
+    "launch_date": "When the rocket will fly, in UTC: click the date to pick a day from the "
+                   "calendar, then set the hour. Blank means now.",
     "lat": "The latitude of the launch site in degrees, north positive. Blank means the "
            "design's, but a design still at OpenRocket's default site in Florida is refused.",
     "lon": "The longitude of the launch site in degrees, east positive (west of Greenwich "
@@ -152,8 +154,16 @@ SETTINGS = {
     # Reports tab: the landing map
     "sigma": "Outline where each stage came down: the solid 1σ area holds about 39 % of its "
              "landings and the dashed 2σ area about 86 %. Each stage has its own colour.",
-    "heatmap": "Shade the landing map where one stage came down most often, darker where more "
-               "runs landed. Pick None to turn it off.",
+    "heatmap": "The stage the landing concentration chart shows: graded bands from light yellow "
+               "where few runs came down to deep crimson where most did.",
+    # View tab
+    "animation_camera": "Where you watch from: close behind any stage, from beside the pad, or "
+                        "back far enough to see the whole flight. Drag the picture to look round, "
+                        "turn the wheel to move nearer or further, and double-click to reset.",
+    "animation_speed": "How fast the flight plays: 1× is as it happens.",
+    "animation_graphics": "How good the picture is, and which extras it shows. Low is lightest on "
+                          "the computer. Switching something off hides only that thing.",
+    "animation_again": "Fly the run again and download the map again, replacing this animation.",
 }
 
 
