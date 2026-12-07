@@ -17,6 +17,12 @@ A report folder holds `report.html` (the same report for your web browser), ever
 - **Flight:** angle of attack, tilt, static margin, pitch damping, airspeed, altitude and centre of pressure, as bands over all runs. The dark line is the median, the shaded bands the middle 90 % of runs (5th to 95th percentile), and the thin line the nominal run.
 - **Spread and causes:** histograms, which inputs matter most, and a comparison of ignition scatter alone against thrust noise alone.
 - **Landing map:** where each run came down, when the design has a parachute, and where each separated stage or booster landed.
+
+## Landing areas and heatmaps
+
+On the landing map each stage has its own colour, the same as its landing points. Its **1σ area** (solid outline, stronger fill) holds about 39 % of its landings and its **2σ area** (dashed outline, lighter fill) about 86 %. On a map, 1σ and 2σ do not hold 68 % and 95 % as they do along a single line, because the landings spread in two directions at once. The areas are worked out from the spread of every random run that landed, as if it were a bell curve in both directions, so a lopsided spread or a few far-off landings stretch them. With more than one stage the 2σ areas are drawn first and the 1σ areas over them, and each stage is named at the top of its 2σ area.
+
+The **Landing** switches under the chart turn the areas on and off and pick one stage for a **heatmap**, shaded in that stage's colour and darker where more runs came down. One stage is shaded at a time so the colours do not mix. The report in your browser shows the map with the areas, then a heatmap for each stage. Reports made before this version have no landing data to redraw from, so the switches are greyed out there.
 - **Staging:** when stages separate and air-started motors light. See [Staging and boosters](help:staging).
 
 ## Chart display

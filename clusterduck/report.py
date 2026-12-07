@@ -23,7 +23,8 @@ from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
 from . import chartdata, safety, siteimage
-from .chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, worst_run
+from .chartdata import (REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, Landing,
+                        worst_run)
 from .files import VIEWS, Layers, apply_view
 from .flight import LANDING, STATUS
 from .montecarlo import correlation, nominal_ignition
@@ -460,52 +461,148 @@ def _map_view(ax, east, north, floor=250.0):
     ax.set_ylim(mid[1] - half, mid[1] + half)
 
 
-def figure_landing_map(study, image=None, labels=()):
+# share of landings inside the k-sigma ellipse of a two-dimensional normal spread: 1 - exp(-k^2 / 2)
+SIGMA_SHARE = {k: 100 * (1 - math.exp(-k * k / 2)) for k in (1, 2)}
+HEAT_BINS = 220  # cells across the wider side of a heatmap
+
+
+def stage_colour(k):
+    """The colour of stage k (0 the top) on the landing map."""
+    return BLUE if k == 0 else CATEGORICAL[2 + (k - 1) % 5]
+
+
+def sigma_ellipse(east, north, k):
+    """(centre, width, height, angle in degrees) of the k-sigma ellipse of the points, from
+    their covariance; None with fewer than three points or no spread."""
+    if len(east) < 3:
+        return None
+    cov = np.cov(np.vstack([east, north]))
+    if not np.isfinite(cov).all():
+        return None
+    values, vectors = np.linalg.eigh(cov)
+    values = np.clip(values, 0.0, None)
+    if values[1] <= 1e-6:
+        return None
+    angle = math.degrees(math.atan2(vectors[1, 1], vectors[0, 1]))
+    return ((float(np.mean(east)), float(np.mean(north))), 2 * k * math.sqrt(values[1]),
+            2 * k * math.sqrt(values[0]), angle)
+
+
+def _ellipse_reach(shape):
+    """How far an ellipse reaches east and north of its centre."""
+    _, width, height, angle = shape
+    a, b, t = width / 2, height / 2, math.radians(angle)
+    return math.hypot(a * math.cos(t), b * math.sin(t)), math.hypot(a * math.sin(t), b * math.cos(t))
+
+
+def _ellipse_top(shape):
+    """The northernmost point of an ellipse."""
+    (x, y), width, height, angle = shape
+    a, b, t = width / 2, height / 2, math.radians(angle)
+    reach = _ellipse_reach(shape)[1]
+    if reach == 0:
+        return x, y
+    return x + (a * a - b * b) * math.sin(t) * math.cos(t) / reach, y + reach
+
+
+def landing_density(east, north, extent, bins=HEAT_BINS):
+    """How densely the points lie on a grid over extent (west, east, south, north), scaled so
+    the densest cell is 1: the points counted in cells, then blurred by a normal kernel as wide
+    as Scott's rule gives along each axis. Rows run south to north. None with fewer than
+    three points."""
+    if len(east) < 3:
+        return None
+    west, eastmost, south, northmost = extent
+    span = max(eastmost - west, northmost - south)
+    nx = max(int(round(bins * (eastmost - west) / span)), 8)
+    ny = max(int(round(bins * (northmost - south) / span)), 8)
+    counts, _, _ = np.histogram2d(north, east, bins=(ny, nx),
+                                  range=((south, northmost), (west, eastmost)))
+    factor = len(east) ** (-1 / 6)  # Scott's rule in two dimensions
+    for axis, (values, cells, size) in enumerate(((north, ny, northmost - south),
+                                                  (east, nx, eastmost - west))):
+        width = max(factor * float(np.std(values)), span / 120) * cells / size  # in cells
+        half = int(min(math.ceil(3 * width), cells))
+        kernel = np.exp(-0.5 * (np.arange(-half, half + 1) / width) ** 2)
+        counts = np.apply_along_axis(np.convolve, axis, counts, kernel / kernel.sum(), "same")
+    top = counts.max()
+    return counts / top if top > 0 else None
+
+
+def _heat_colours(colour):
+    """Clear where few runs land, through the stage's colour, to a darker shade where most do."""
+    rgb = np.array(matplotlib.colors.to_rgb(colour))
+    return LinearSegmentedColormap.from_list(
+        "landing heat", [(*rgb, 0.0), (*rgb, 0.35), (*rgb, 0.6), (*(rgb * 0.55), 0.9)])
+
+
+def figure_landing_map(source, image=None, labels=(), sigma=True, heatmap=None):
     """Where each run came down, with the apogee positions faint behind. Over a club pad's
     aerial image when the site has one (image: a siteimage.PadImage, or None to look it up).
-    labels names the stages that separate, from the second."""
-    info = study.info
+    source is a chartdata.Landing, or a study, with labels naming the stages that separate
+    from the second. sigma draws each stage's 1 and 2 sigma areas; heatmap, a stage number
+    (0 the top), shades where that stage's runs came down most often."""
+    landing = source if isinstance(source, Landing) else Landing.of(source, labels)
     if image is None:
-        image = siteimage.load(getattr(study.settings, "site", None))
-    fig, ax = plt.subplots(figsize=(6.4, 5.6))
+        image = siteimage.load(landing.site_tuple)
+    fig, ax = plt.subplots(figsize=(6.4, 6.6))
     edge = dict(edgecolor="white", linewidths=0.4) if image else dict(lw=0)
-    landing = info["landing"]
-    east, north = info["land_east"], info["land_north"]
-    runs = np.arange(len(landing)) > 0
-    tops = runs & np.isin(info["status"], (1, 2))
-    ax.scatter(info["end_east"][tops], info["end_north"][tops], s=10,
-               color="#e9e9e9" if image else AXIS, label="apogee positions",
+    kind, east, north = landing.kind, landing.east, landing.north
+    runs = np.arange(len(kind)) > 0
+    tops = runs & np.isfinite(landing.apogee_east)
+    ax.scatter(landing.apogee_east[tops], landing.apogee_north[tops], s=10,
+               color="#e9e9e9" if image else AXIS, label="apogee positions", zorder=1,
                **(dict(edgecolor=INK, linewidths=0.3) if image else dict(lw=0)))
-    under = runs & (landing == 1)
+    top = f"{landing.names[0]} " if landing.names[0] else ""
+    under = runs & (kind == 1)
     ax.scatter(east[under], north[under], s=18, color=BLUE, alpha=0.8 if image else 0.6,
-               label="landed under recovery", **edge)
-    bare = runs & (landing == 2)
+               label=f"{top}landed under recovery", zorder=1, **edge)
+    bare = runs & (kind == 2)
     if bare.any():
         ax.scatter(east[bare], north[bare], s=26, color=CRITICAL, marker="^", alpha=0.8,
-                   label="landed without recovery", **edge)
+                   label=f"{top}landed without recovery", zorder=1, **edge)
     dropped = []
-    for k in range(info["drop_land_east"].shape[1] if "drop_land_east" in info else 0):
-        d_east, d_north = info["drop_land_east"][:, k], info["drop_land_north"][:, k]
-        ax.scatter(d_east[runs], d_north[runs], s=22, color=CATEGORICAL[2 + k % 5], marker="s",
-                   alpha=0.8, label=f"{labels[k] if k < len(labels) else f'stage {k + 2}'} that separated",
-                   **edge)
-        dropped.append((d_east[runs], d_north[runs]))
-    if landing[0] in (1, 2):
+    for k in range(landing.drop_east.shape[1]):
+        d_east, d_north = landing.drop_east[runs, k], landing.drop_north[runs, k]
+        ax.scatter(d_east, d_north, s=22, color=stage_colour(k + 1), marker="s", alpha=0.8,
+                   label=f"{landing.names[k + 1]} that separated", zorder=1, **edge)
+        dropped.append((d_east, d_north))
+    if kind[0] in (1, 2):
         ax.scatter(east[0], north[0], s=80, color=ORANGE, edgecolor="white", label="nominal",
                    zorder=3)
     if image:
         ax.scatter(0, 0, s=110, marker="+", color="white", linewidths=4, zorder=3)
     ax.scatter(0, 0, s=90, marker="+", color=INK, linewidths=2, label="launch pad", zorder=3)
+
+    shapes = _sigma_areas(ax, landing, image) if sigma else []
+    reach_east = [c[0] + s * r[0] for (c, *_), r in
+                  ((shape, _ellipse_reach(shape)) for shape, *_ in shapes) for s in (-1, 1)]
+    reach_north = [c[1] + s * r[1] for (c, *_), r in
+                   ((shape, _ellipse_reach(shape)) for shape, *_ in shapes) for s in (-1, 1)]
+    shown_east = np.concatenate([east[runs & (kind != 0)], landing.apogee_east[tops],
+                                 reach_east] + [d[0] for d in dropped])
+    shown_north = np.concatenate([north[runs & (kind != 0)], landing.apogee_north[tops],
+                                  reach_north] + [d[1] for d in dropped])
     ax.set_aspect("equal", adjustable="box" if image else "datalim")  # an image sets the limits
     ax.set_xlabel("east of pad (m)")
     ax.set_ylabel("north of pad (m)")
     ax.set_title(f"Landing positions at {image.name}" if image else "Landing positions")
     if image:
-        shown = landing != 0
-        _map_view(ax, np.concatenate([east[shown], info["end_east"][tops]]
-                                     + [d[0] for d in dropped]),
-                  np.concatenate([north[shown], info["end_north"][tops]]
-                                 + [d[1] for d in dropped]))
+        _map_view(ax, shown_east, shown_north)
+    handles, names = ax.get_legend_handles_labels()
+    for _, level, k in sorted(shapes, key=lambda s: (s[2], s[1])):
+        handles.append(_sigma_handle(stage_colour(k), level))
+        name = landing.names[k]
+        names.append(f"{name + ' ' if name else ''}{level}σ area "
+                     f"(≈{SIGMA_SHARE[level]:.0f} % of landings)")
+    if heatmap is not None and 0 <= heatmap < len(landing.names):
+        handle = _heatmap(ax, landing, heatmap, shown_east, shown_north, bool(image))
+        if handle is not None:
+            handles.append(handle)
+            name = landing.names[heatmap]
+            names.append(f"{name + ' ' if name else ''}heatmap (darker: more landings)")
+        ax.set_aspect("equal")  # imshow would have changed it
+    if image:
         ax.imshow(image.pixels, extent=image.extent, origin="upper", zorder=0,
                   interpolation="antialiased")
         ax.grid(color="white", alpha=0.25)
@@ -514,11 +611,84 @@ def figure_landing_map(study, image=None, labels=()):
             line.set_zorder(0.5)
         ax.text(0.995, 0.005, image.credit, transform=ax.transAxes, ha="right", va="bottom",
                 fontsize=6, color="white", alpha=0.9, zorder=4)
-        ax.legend(frameon=True, facecolor="white", framealpha=0.85, edgecolor="none")
-    else:
-        ax.legend()
+    ax.legend(handles, names, loc="upper center", bbox_to_anchor=(0.5, -0.11), ncol=2,
+              fontsize=8)
     fig.tight_layout()
     return fig
+
+
+def _sigma_handle(colour, level):
+    from matplotlib.patches import Patch
+
+    return Patch(facecolor=matplotlib.colors.to_rgba(colour, 0.25 if level == 1 else 0.12),
+                 edgecolor=colour, linestyle="-" if level == 1 else "--", lw=1.2)
+
+
+def _sigma_areas(ax, landing, image):
+    """Every stage's 2 sigma area, then every stage's 1 sigma area, so that no smaller area is
+    hidden under a larger one. Fills go under the points and outlines over them: solid for 1
+    sigma, dashed for 2. A rocket with stages names each at the top of its 2 sigma area. Returns (shape, level, stage) of those drawn."""
+    from matplotlib import patheffects
+    from matplotlib.patches import Ellipse
+
+    halo = [patheffects.withStroke(linewidth=2.5, foreground="white")]
+    drawn = []
+    for level in (2, 1):
+        for k in range(len(landing.names)):
+            shape = sigma_ellipse(*landing.stage(k), level)
+            if shape is None:
+                continue
+            colour, (centre, width, height, angle) = stage_colour(k), shape
+            fill = (0.12 if level == 2 else 0.25) * (0.75 if image else 1.0)
+            ax.add_patch(Ellipse(centre, width, height, angle=angle, facecolor=colour,
+                                 alpha=fill, lw=0, zorder=0.8 if level == 2 else 0.85))
+            style = "--" if level == 2 else "-"
+            if image:  # a white edge, dashed alike, keeps the outline clear over the photograph
+                # dashes grow with the line's width, so the wider edge has shorter ones
+                dashes = [d * 1.4 / 3.0 for d in plt.rcParams["lines.dashed_pattern"]]
+                ax.add_patch(Ellipse(centre, width, height, angle=angle, fill=False,
+                                     edgecolor="white", lw=3.0, alpha=0.8, zorder=2.4,
+                                     linestyle=(0, dashes) if level == 2 else "-",
+                                     capstyle="butt"))
+            ax.add_patch(Ellipse(centre, width, height, angle=angle, fill=False,
+                                 edgecolor=colour, lw=1.4, zorder=2.5, linestyle=style,
+                                 capstyle="butt"))
+            if level == 2 and landing.names[k]:  # one name for each stage, at its outer area
+                x, y = _ellipse_top(shape)
+                ax.text(x, y, str(landing.names[k]), color=colour, fontsize=8,
+                        fontweight="semibold", ha="center", va="bottom", zorder=4,
+                        clip_on=True, path_effects=halo)
+            drawn.append((shape, level, k))
+    return drawn
+
+
+def _heatmap(ax, landing, k, shown_east, shown_north, over_image):
+    """Shade where stage k came down most often, in its own colour. Returns its legend handle,
+    or None (with a note on the map) when it has too few landings to shade."""
+    from matplotlib.patches import Patch
+
+    east, north = landing.stage(k)
+    if len(east) < 3:
+        ax.text(0.5, 0.97, f"{landing.names[k] or 'The rocket'} landed in too few runs for a "
+                "heatmap", transform=ax.transAxes, ha="center", va="top", fontsize=8,
+                color=MUTED, zorder=4, bbox=dict(facecolor="white", edgecolor="none", alpha=0.85))
+        return None
+    if over_image:
+        west, eastmost = ax.get_xlim()
+        south, northmost = ax.get_ylim()
+    else:  # the plain map's limits follow the data, so cover the data with a margin
+        good = np.isfinite(shown_east) & np.isfinite(shown_north)
+        xs, ys = np.append(shown_east[good], 0.0), np.append(shown_north[good], 0.0)
+        pad = 0.12 * max(np.ptp(xs), np.ptp(ys), 50.0)
+        west, eastmost, south, northmost = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
+    density = landing_density(east, north, (west, eastmost, south, northmost))
+    if density is None:
+        return None
+    colours = _heat_colours(stage_colour(k))
+    density = np.ma.masked_less(density, 0.02)
+    ax.imshow(density, extent=(west, eastmost, south, northmost), origin="lower", cmap=colours,
+              vmin=0.0, vmax=1.0, zorder=0.7, interpolation="bilinear", aspect="auto")
+    return Patch(facecolor=colours(0.75), edgecolor="none")
 
 
 def figure_descent(vehicle, study):
@@ -1354,9 +1524,20 @@ def recovery_section(parts, section, vehicle, study):
         figures.append(("ejection_timing", figure_ejection(vehicle, study)))
     section("Descent", "Altitude and descent rate from launch to landing. Dotted lines mark "
             "when the nominal run's devices open.", *figures)
-    section("Landing positions", "",
-            ("landing_map", figure_landing_map(study, labels=[s.label for s in vehicle.rocket.stages[1:]])),
-            small=True)
+    landing = chartdata.landing_of(vehicle, study)
+    stages = len(landing.names)
+    maps = [("landing_map", figure_landing_map(landing))]
+    for k in range(stages):  # the GUI draws these itself, so it does not list them as charts
+        maps.append((f"landing_heatmap_{k}", figure_landing_map(landing, heatmap=k),
+                     " data-heatmap='landing_map'"))
+    whose = "each stage's" if stages > 1 else "the"
+    section("Landing positions",
+            f"The solid outline holds about {SIGMA_SHARE[1]:.0f} % of {whose} landings (1σ) "
+            f"and the dashed one about {SIGMA_SHARE[2]:.0f} % (2σ). They come from the spread "
+            "of every random run that landed, as if it were a bell curve in both directions, "
+            "so a lopsided spread or a few far-off landings stretch them. The heatmap"
+            + (" for each stage" if stages > 1 else "") + " shades where runs came down most "
+            "often.", *maps, small=True)
     compared = openrocket_rows(vehicle, study)
     if compared:
         parts.append("<h2>OpenRocket's saved simulation</h2><p>The flight OpenRocket saved in the "
@@ -1390,13 +1571,14 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None):
         parts.append(f"<img{cls} alt='{name}'{extra} src='{_png(fig, folder, name)}'>")
 
     def section(title, text, *figures, small=False):
-        """figures: (name, figure), or (name, draw, views) for a chart the display menu changes:
-        draw(view) makes the figure, and views are the choices that make a difference to it."""
+        """figures: (name, figure), (name, figure, attributes) with extra attributes for the
+        img, or (name, draw, views) for a chart the display menu changes: draw(view) makes the
+        figure, and views are the choices that make a difference to it."""
         parts.append(f"<h2>{title}</h2><p>{text}</p>")
         base = ["small"] if small else []
         for name, chart, *views in figures:
-            if not views:
-                image(name, chart, base)
+            if not views or isinstance(views[0], str):
+                image(name, chart, base, *views)
                 continue
             image(name, chart("all"), base + [f"has-{view}" for view in views[0]])
             for view in views[0]:

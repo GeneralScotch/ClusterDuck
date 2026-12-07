@@ -38,6 +38,8 @@ class Layers:
     limits: bool = True     # limit lines,
     transonic: bool = True  # transonic flight
     supersonic: bool = True  # and supersonic flight
+    sigma: bool = True      # the landing map's 1 and 2 sigma areas
+    heatmap: int = -1       # the stage whose landings the map shades (0 the top), -1 none
     # set only by the display menu, so that each of its choices keeps its own look
     rail_spread: bool = True   # rail shading shows the spread of exit times, not the median run's
     single_runs: bool = True   # run paths, the nominal run's CG and the panel of single motors
@@ -61,6 +63,9 @@ CONTROLS = {"thrust": _SPREAD_CHART, "centre_of_thrust": _SPREAD_CHART,
             "flight_boost": _SPREAD_CHART + ("limits",),
             "flight_ascent": _SPREAD_CHART + ("limits",),
             "worst_run": ("rail",) + _SPEEDS}
+# the switches of the other charts that can be redrawn, and of every such chart
+MAP_CONTROLS = {"landing_map": ("sigma", "heatmap")}
+SWITCHABLE = {**CONTROLS, **MAP_CONTROLS}
 
 
 def apply_view(layers, view):
@@ -79,6 +84,8 @@ def menu_view(layers):
 def stored_view(name, layers):
     """The menu choice whose picture in the report already shows chart `name` with these
     layers, or None if the chart has to be redrawn."""
+    if name == "landing_map":  # the report holds it with the areas and no heatmap
+        return "all" if layers.sigma and layers.heatmap < 0 else None
     used = CONTROLS[name]
     if not all(getattr(layers, key) for key in ("rail", "limits") + _SPEEDS if key in used):
         return None
@@ -269,7 +276,9 @@ class _Reader(HTMLParser):
                     self._section().variants[of, view] = (name, source)
                     break
             else:
-                if "data-replaces" not in attributes:  # an older kind that also dropped runs
+                # data-replaces: an older kind that also dropped runs; data-heatmap: the
+                # landing map shaded for one stage, which the Reports tab draws itself
+                if "data-replaces" not in attributes and "data-heatmap" not in attributes:
                     self._section().images.append((name, source))
         elif tag == "table":
             self.rows, self.header = [], None

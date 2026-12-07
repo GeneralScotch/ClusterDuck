@@ -237,6 +237,41 @@ class Reports(unittest.TestCase):
             app.destroy()
 
     @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_landing_switches_redraw_the_landing_map(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            tab = app.reports
+            self.assertTrue(tab.open_report(self.path))
+            names = [c[2] for c in tab.charts]
+            self.assertFalse([n for n in names if n.startswith("landing_heatmap")])
+            tab.show_chart(names.index("flight_boost"))
+            self.assertEqual(str(tab.heatmap_box.cget("state")), "disabled")
+            self.assertEqual(str(tab.switches["sigma"][1].cget("state")), "disabled")
+
+            tab.show_chart(names.index("landing_map"))
+            usable = {key for key, (_, box) in tab.switches.items()
+                      if str(box.cget("state")) == "normal"}
+            self.assertEqual(usable, {"sigma"})
+            self.assertEqual(list(tab.heatmap_box.cget("values")), ["None", "Rocket"])
+            usual = tab.picture.original.tobytes()
+            tab.heatmap_box.current(1)
+            tab.heatmap_box.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(tab.layers.heatmap, 0)
+            heat = tab.picture.original.tobytes()
+            self.assertNotEqual(heat, usual)
+            tab.switches["sigma"][1].invoke()
+            self.assertNotIn(tab.picture.original.tobytes(), (usual, heat))
+            tab.switches["sigma"][1].invoke()
+            tab.heatmap_box.current(0)
+            tab.heatmap_box.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(tab.layers.heatmap, -1)
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
     def test_window_opens_the_report(self):
         from clusterduck.gui.app import App
 

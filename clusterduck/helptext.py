@@ -149,6 +149,11 @@ SETTINGS = {
     "station": "The balloon sounding station. Blank means the nearest one.",
     "weather_refresh": "Download the weather again even if the results folder already has "
                        "the same request saved.",
+    # Reports tab: the landing map
+    "sigma": "Outline where each stage came down: the solid 1σ area holds about 39 % of its "
+             "landings and the dashed 2σ area about 86 %. Each stage has its own colour.",
+    "heatmap": "Shade the landing map where one stage came down most often, darker where more "
+               "runs landed. Pick None to turn it off.",
 }
 
 

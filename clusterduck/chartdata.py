@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import warnings
 import zipfile
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
@@ -72,6 +72,70 @@ class Face:
         return len(self.y)
 
 
+def landing_of(vehicle, study):
+    """The landing map's numbers for a study that flew the descent, else None."""
+    if not getattr(study.settings, "descent", False) or "land_east" not in study.info:
+        return None
+    stages = vehicle.rocket.stages
+    return Landing.of(study, [s.label for s in stages[1:]]).named(stages[0].label)
+
+
+@dataclass
+class Landing:
+    """Where the runs came down, for the landing map. Run 0 is the nominal run; positions are
+    m east and north of the pad, NaN where that body never landed."""
+
+    east: np.ndarray          # (runs,) the top stage, with whatever stayed on it
+    north: np.ndarray
+    kind: np.ndarray          # (runs,) a flight.LANDING code
+    apogee_east: np.ndarray   # (runs,) NaN for runs whose apogee is not shown
+    apogee_north: np.ndarray
+    drop_east: np.ndarray     # (runs, stages - 1) each stage that separated
+    drop_north: np.ndarray
+    names: np.ndarray         # (stages,) str, the top stage first
+    site: np.ndarray          # (latitude, longitude) of the pad, NaN when unknown
+
+    @classmethod
+    def of(cls, study, labels=()):
+        """labels names the stages that separate, from the second; the top stage is named by
+        top_label() only when there are others."""
+        info = study.info
+        n = len(info["landing"])
+        drops = info["drop_land_east"].shape[1] if "drop_land_east" in info else 0
+        tops = np.isin(info["status"], (1, 2))
+        names = [""] + [labels[k] if k < len(labels) else f"stage {k + 2}" for k in range(drops)]
+        site = getattr(study.settings, "site", None)
+        site = (np.nan, np.nan) if site is None or None in site else site
+        return cls(east=np.asarray(info["land_east"], float),
+                   north=np.asarray(info["land_north"], float),
+                   kind=np.asarray(info["landing"], int),
+                   apogee_east=np.where(tops, info["end_east"], np.nan),
+                   apogee_north=np.where(tops, info["end_north"], np.nan),
+                   drop_east=np.asarray(info["drop_land_east"], float).reshape(n, drops)
+                   if drops else np.zeros((n, 0)),
+                   drop_north=np.asarray(info["drop_land_north"], float).reshape(n, drops)
+                   if drops else np.zeros((n, 0)),
+                   names=np.array(names, dtype=str), site=np.asarray(site, float))
+
+    def named(self, top):
+        """The same, with the top stage named (it is left unnamed on a single-stage rocket)."""
+        names = np.array([top if len(self.names) > 1 else ""] + list(self.names[1:]), dtype=str)
+        return replace(self, names=names)
+
+    @property
+    def site_tuple(self):
+        return None if not np.isfinite(self.site).all() else tuple(float(v) for v in self.site)
+
+    def stage(self, k):
+        """(east, north) of stage k (0 the top) over the random runs, where it landed."""
+        random = slice(1, None) if len(self.east) > 1 else slice(None)
+        east, north = ((self.east, self.north) if k == 0 else
+                       (self.drop_east[:, k - 1], self.drop_north[:, k - 1]))
+        east, north = east[random], north[random]
+        good = np.isfinite(east) & np.isfinite(north)
+        return east[good], north[good]
+
+
 @dataclass
 class ChartData:
     """Everything the charts over time are drawn from. Run 0 is the nominal run."""
@@ -98,6 +162,7 @@ class ChartData:
     motor_lit: np.ndarray    # (motors,) in the worst run
     aoa_limit: float
     face: Face
+    landing: Landing = None  # None when the descent was not flown, or for older reports
 
     @classmethod
     def from_study(cls, vehicle, study):
@@ -134,7 +199,8 @@ class ChartData:
                    path_z=np.array(rec["cot_z"][shown][:, boost], dtype=np.float32),
                    motor_thrust=np.array(table.thrust[:, 0, :]), motor_dt=float(table.dt),
                    motor_lit=np.array(study.inputs.lit[worst], dtype=bool),
-                   aoa_limit=float(study.settings.aoa_limit), face=Face.of(vehicle))
+                   aoa_limit=float(study.settings.aoa_limit), face=Face.of(vehicle),
+                   landing=landing_of(vehicle, study))
 
     def band(self, key, level):
         """The percentile `level` (a multiple of 5) of a quantity at each time."""
@@ -159,6 +225,11 @@ class ChartData:
                 stored.update({f"{entry.name}.{key}": array for key, array in value.items()})
             elif isinstance(value, Face):
                 stored.update({f"face.{f.name}": getattr(value, f.name) for f in fields(Face)})
+            elif isinstance(value, Landing):
+                stored.update({f"landing.{f.name}": getattr(value, f.name)
+                               for f in fields(Landing)})
+            elif value is None:
+                continue
             else:
                 stored[entry.name] = value
         np.savez_compressed(path, **stored)
@@ -191,6 +262,10 @@ class ChartData:
                                 if f"face.{f.name}" in stored}  # older reports have no bodies
                         face.update({k: float(face[k]) for k in ("radius", "diameter")})
                         values[name] = Face(**face)
+                    elif name == "landing":  # older reports, and studies without the descent
+                        if "landing.east" in stored:
+                            values[name] = Landing(**{f.name: stored[f"landing.{f.name}"]
+                                                      for f in fields(Landing)})
                     elif name in ("worst_number",):
                         values[name] = int(stored[name])
                     elif name in ("boost_end", "motor_dt", "aoa_limit"):
