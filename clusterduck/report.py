@@ -22,7 +22,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from . import chartdata, safety, siteimage
+from . import chartdata, replay, safety, siteimage
 from .chartdata import (REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, Landing,
                         worst_run)
 from .files import VIEWS, Layers, apply_view
@@ -529,19 +529,20 @@ def landing_density(east, north, extent, bins=HEAT_BINS):
     return counts / top if top > 0 else None
 
 
-def _heat_colours(colour):
-    """Clear where few runs land, through the stage's colour, to a darker shade where most do."""
-    rgb = np.array(matplotlib.colors.to_rgb(colour))
-    return LinearSegmentedColormap.from_list(
-        "landing heat", [(*rgb, 0.0), (*rgb, 0.35), (*rgb, 0.6), (*(rgb * 0.55), 0.9)])
+# light where few runs land, through orange and red, to a deep crimson where most do: the colour
+# itself says how concentrated the landings are, on a photograph as on a plain map
+HEAT_COLOURS = LinearSegmentedColormap.from_list(
+    "landing concentration", ["#fff4b8", "#fdd36a", "#f9a03f", "#f47230", "#dc3c3d", "#9e1f4f",
+                              "#5c1050"])
+HEAT_LEVELS = np.linspace(0.1, 1.0, 10)  # bands of a tenth of the densest spot each
 
 
-def figure_landing_map(source, image=None, labels=(), sigma=True, heatmap=None):
+def figure_landing_map(source, image=None, labels=(), sigma=True):
     """Where each run came down, with the apogee positions faint behind. Over a club pad's
     aerial image when the site has one (image: a siteimage.PadImage, or None to look it up).
     source is a chartdata.Landing, or a study, with labels naming the stages that separate
-    from the second. sigma draws each stage's 1 and 2 sigma areas; heatmap, a stage number
-    (0 the top), shades where that stage's runs came down most often."""
+    from the second. sigma draws each stage's 1 and 2 sigma areas. Where the runs came down
+    most often is a chart of its own: figure_landing_heatmap."""
     landing = source if isinstance(source, Landing) else Landing.of(source, labels)
     if image is None:
         image = siteimage.load(landing.site_tuple)
@@ -595,13 +596,6 @@ def figure_landing_map(source, image=None, labels=(), sigma=True, heatmap=None):
         name = landing.names[k]
         names.append(f"{name + ' ' if name else ''}{level}σ area "
                      f"(≈{SIGMA_SHARE[level]:.0f} % of landings)")
-    if heatmap is not None and 0 <= heatmap < len(landing.names):
-        handle = _heatmap(ax, landing, heatmap, shown_east, shown_north, bool(image))
-        if handle is not None:
-            handles.append(handle)
-            name = landing.names[heatmap]
-            names.append(f"{name + ' ' if name else ''}heatmap (darker: more landings)")
-        ax.set_aspect("equal")  # imshow would have changed it
     if image:
         ax.imshow(image.pixels, extent=image.extent, origin="upper", zorder=0,
                   interpolation="antialiased")
@@ -662,33 +656,76 @@ def _sigma_areas(ax, landing, image):
     return drawn
 
 
-def _heatmap(ax, landing, k, shown_east, shown_north, over_image):
-    """Shade where stage k came down most often, in its own colour. Returns its legend handle,
-    or None (with a note on the map) when it has too few landings to shade."""
-    from matplotlib.patches import Patch
-
-    east, north = landing.stage(k)
-    if len(east) < 3:
-        ax.text(0.5, 0.97, f"{landing.names[k] or 'The rocket'} landed in too few runs for a "
-                "heatmap", transform=ax.transAxes, ha="center", va="top", fontsize=8,
-                color=MUTED, zorder=4, bbox=dict(facecolor="white", edgecolor="none", alpha=0.85))
-        return None
-    if over_image:
+def figure_landing_heatmap(source, stage=0, image=None, labels=()):
+    """How concentrated stage `stage`'s landings are (0 the top), on a chart of its own so no
+    marker hides it: graded bands, each a tenth of the densest spot, coloured from light
+    yellow where few runs came down to deep crimson where most did, with a scale beside it.
+    Over the club pad's aerial image when the site has one, as figure_landing_map."""
+    landing = source if isinstance(source, Landing) else Landing.of(source, labels)
+    if image is None:
+        image = siteimage.load(landing.site_tuple)
+    stage = stage if 0 <= stage < len(landing.names) else 0
+    name = str(landing.names[stage])
+    fig, ax = plt.subplots(figsize=(6.4, 6.6))
+    east, north = landing.stage(stage)
+    if image:
+        _map_view(ax, east, north)
         west, eastmost = ax.get_xlim()
         south, northmost = ax.get_ylim()
-    else:  # the plain map's limits follow the data, so cover the data with a margin
-        good = np.isfinite(shown_east) & np.isfinite(shown_north)
-        xs, ys = np.append(shown_east[good], 0.0), np.append(shown_north[good], 0.0)
-        pad = 0.12 * max(np.ptp(xs), np.ptp(ys), 50.0)
-        west, eastmost, south, northmost = xs.min() - pad, xs.max() + pad, ys.min() - pad, ys.max() + pad
+    else:  # a square around the landings and the pad, with a margin
+        xs, ys = np.append(east, 0.0), np.append(north, 0.0)
+        half = 0.62 * max(np.ptp(xs), np.ptp(ys), 80.0)
+        mid = (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2
+        west, eastmost, south, northmost = mid[0] - half, mid[0] + half, mid[1] - half, mid[1] + half
     density = landing_density(east, north, (west, eastmost, south, northmost))
+    whose = f"{name} " if name else ""
     if density is None:
-        return None
-    colours = _heat_colours(stage_colour(k))
-    density = np.ma.masked_less(density, 0.02)
-    ax.imshow(density, extent=(west, eastmost, south, northmost), origin="lower", cmap=colours,
-              vmin=0.0, vmax=1.0, zorder=0.7, interpolation="bilinear", aspect="auto")
-    return Patch(facecolor=colours(0.75), edgecolor="none")
+        ax.text(0.5, 0.5, f"{name or 'The rocket'} landed in too few runs for a heatmap",
+                transform=ax.transAxes, ha="center", va="center", fontsize=9, color=MUTED,
+                zorder=4, bbox=dict(facecolor="white", edgecolor="none", alpha=0.85))
+    else:
+        ny, nx = density.shape
+        grid_east = west + (np.arange(nx) + 0.5) * (eastmost - west) / nx
+        grid_north = south + (np.arange(ny) + 0.5) * (northmost - south) / ny
+        bands = ax.contourf(grid_east, grid_north, density, levels=HEAT_LEVELS, cmap=HEAT_COLOURS,
+                            vmin=HEAT_LEVELS[0], vmax=1.0, alpha=0.78 if image else 1.0,
+                            zorder=1, extend="neither")
+        ax.contour(grid_east, grid_north, density, levels=HEAT_LEVELS,
+                   colors="white" if image else INK, linewidths=0.4,
+                   alpha=0.6 if image else 0.25, zorder=1.1)
+        scale = fig.colorbar(bands, ax=ax, fraction=0.046, pad=0.03,
+                             ticks=HEAT_LEVELS, format=FuncFormatter(lambda v, _: f"{v * 100:.0f} %"))
+        scale.set_label("landing concentration (share of the densest spot)")
+        scale.outline.set_visible(False)
+        scale.ax.tick_params(labelsize=8)
+    nominal = ((landing.east[0], landing.north[0]) if stage == 0 and landing.kind[0] in (1, 2) else
+               (landing.drop_east[0, stage - 1], landing.drop_north[0, stage - 1]) if stage > 0
+               else (np.nan, np.nan))
+    if np.isfinite(nominal).all():
+        ax.scatter(*nominal, s=70, color=BLUE, edgecolor="white", linewidths=1.2,
+                   label=f"{whose}nominal landing", zorder=3)
+    if image:
+        ax.scatter(0, 0, s=110, marker="+", color="white", linewidths=4, zorder=3)
+    ax.scatter(0, 0, s=90, marker="+", color=INK, linewidths=2, label="launch pad", zorder=3)
+    ax.set_xlim(west, eastmost)
+    ax.set_ylim(south, northmost)
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlabel("east of pad (m)")
+    ax.set_ylabel("north of pad (m)")
+    ax.set_title((f"{name} landing concentration" if name else "Landing concentration")
+                 + (f" at {image.name}" if image else ""))
+    if image:
+        ax.imshow(image.pixels, extent=image.extent, origin="upper", zorder=0,
+                  interpolation="antialiased")
+        ax.set_xlim(west, eastmost)  # imshow would have widened them to the whole image
+        ax.set_ylim(south, northmost)
+        ax.grid(color="white", alpha=0.25)
+        ax.text(0.995, 0.005, image.credit, transform=ax.transAxes, ha="right", va="bottom",
+                fontsize=6, color="white", alpha=0.9, zorder=4)
+    ax.set_axisbelow(True)  # the grid over the photograph but under the bands
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.11), ncol=2, fontsize=8)
+    fig.tight_layout()
+    return fig
 
 
 def figure_descent(vehicle, study):
@@ -1526,18 +1563,21 @@ def recovery_section(parts, section, vehicle, study):
             "when the nominal run's devices open.", *figures)
     landing = chartdata.landing_of(vehicle, study)
     stages = len(landing.names)
-    maps = [("landing_map", figure_landing_map(landing))]
-    for k in range(stages):  # the GUI draws these itself, so it does not list them as charts
-        maps.append((f"landing_heatmap_{k}", figure_landing_map(landing, heatmap=k),
-                     " data-heatmap='landing_map'"))
     whose = "each stage's" if stages > 1 else "the"
     section("Landing positions",
             f"The solid outline holds about {SIGMA_SHARE[1]:.0f} % of {whose} landings (1σ) "
             f"and the dashed one about {SIGMA_SHARE[2]:.0f} % (2σ). They come from the spread "
             "of every random run that landed, as if it were a bell curve in both directions, "
-            "so a lopsided spread or a few far-off landings stretch them. The heatmap"
-            + (" for each stage" if stages > 1 else "") + " shades where runs came down most "
-            "often.", *maps, small=True)
+            "so a lopsided spread or a few far-off landings stretch them.",
+            ("landing_map", figure_landing_map(landing)), small=True)
+    # the GUI lists the top stage's heatmap and redraws it for the others, so those are hidden there
+    heatmaps = [("landing_heatmap", figure_landing_heatmap(landing, 0))]
+    heatmaps += [(f"landing_heatmap_{k}", figure_landing_heatmap(landing, k),
+                  " data-heatmap='landing_heatmap'") for k in range(1, stages)]
+    section("Landing concentration",
+            "How densely the runs came down" + (", one chart for each stage" if stages > 1 else "")
+            + ". Each band is a tenth of the densest spot: light yellow where few runs landed, "
+            "through orange and red, to deep crimson where most did.", *heatmaps, small=True)
     compared = openrocket_rows(vehicle, study)
     if compared:
         parts.append("<h2>OpenRocket's saved simulation</h2><p>The flight OpenRocket saved in the "
@@ -1547,13 +1587,22 @@ def recovery_section(parts, section, vehicle, study):
                      + "</div>")
 
 
-def write_report(folder, vehicle, study, variants=None, sweep_results=None):
-    """Write figures, runs.csv and report.html into folder; return the report path."""
+def write_report(folder, vehicle, study, variants=None, sweep_results=None, source=None):
+    """Write figures, runs.csv and report.html into folder; return the report path.
+
+    With source (a replay.Source), also save what is needed to fly a run again, which the
+    animation needs."""
     os.makedirs(folder, exist_ok=True)
     s = study.settings
     data = ChartData.from_study(vehicle, study)
     token = uuid.uuid4().hex
     data.save(os.path.join(folder, chartdata.FILE), token)
+    if source is not None:
+        try:
+            replay.Replay.from_study(source, vehicle, study, unacceptable(study)).save(
+                os.path.join(folder, replay.FILE), token)
+        except (OSError, ValueError, TypeError) as exc:  # the report matters more
+            vehicle.warnings.append(f"this report cannot be animated: {exc}")
     parts = [f"<h1>Cluster ignition Monte Carlo: {html.escape(vehicle.rocket.name)}</h1>",
              f"<p>{s.runs} random runs (seed {s.seed}) compared with a nominal run without scatter. "
              f"Time zero is the first motor to light. Weather: {html.escape(describe(s))}.</p>"]

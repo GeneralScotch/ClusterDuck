@@ -237,7 +237,7 @@ class Reports(unittest.TestCase):
             app.destroy()
 
     @unittest.skipUnless(HAVE_SCREEN, "needs a display")
-    def test_landing_switches_redraw_the_landing_map(self):
+    def test_landing_switches_and_the_heatmap_chart(self):
         from clusterduck.gui.app import App
 
         app = App()
@@ -246,7 +246,8 @@ class Reports(unittest.TestCase):
             tab = app.reports
             self.assertTrue(tab.open_report(self.path))
             names = [c[2] for c in tab.charts]
-            self.assertFalse([n for n in names if n.startswith("landing_heatmap")])
+            self.assertIn("landing_heatmap", names)  # a chart of its own, after the map
+            self.assertGreater(names.index("landing_heatmap"), names.index("landing_map"))
             tab.show_chart(names.index("flight_boost"))
             self.assertEqual(str(tab.heatmap_box.cget("state")), "disabled")
             self.assertEqual(str(tab.switches["sigma"][1].cget("state")), "disabled")
@@ -255,19 +256,20 @@ class Reports(unittest.TestCase):
             usable = {key for key, (_, box) in tab.switches.items()
                       if str(box.cget("state")) == "normal"}
             self.assertEqual(usable, {"sigma"})
-            self.assertEqual(list(tab.heatmap_box.cget("values")), ["None", "Rocket"])
+            self.assertEqual(str(tab.heatmap_box.cget("state")), "disabled")
             usual = tab.picture.original.tobytes()
-            tab.heatmap_box.current(1)
-            tab.heatmap_box.event_generate("<<ComboboxSelected>>")
-            self.assertEqual(tab.layers.heatmap, 0)
-            heat = tab.picture.original.tobytes()
-            self.assertNotEqual(heat, usual)
             tab.switches["sigma"][1].invoke()
-            self.assertNotIn(tab.picture.original.tobytes(), (usual, heat))
+            self.assertNotEqual(tab.picture.original.tobytes(), usual)
             tab.switches["sigma"][1].invoke()
+
+            tab.show_chart(names.index("landing_heatmap"))
+            self.assertEqual(str(tab.switches["sigma"][1].cget("state")), "disabled")
+            self.assertEqual(str(tab.heatmap_box.cget("state")), "readonly")
+            self.assertEqual(list(tab.heatmap_box.cget("values")), ["Rocket"])
             tab.heatmap_box.current(0)
             tab.heatmap_box.event_generate("<<ComboboxSelected>>")
-            self.assertEqual(tab.layers.heatmap, -1)
+            self.assertEqual(tab.layers.heatmap, 0)
+            self.assertNotEqual(tab.picture.original.tobytes(), usual)
         finally:
             app.destroy()
 
@@ -742,6 +744,125 @@ class SafetyNotice(unittest.TestCase):
             app.destroy()
 
 
+@unittest.skipUnless(HAVE_SCREEN, "needs a display")
+class AnimationScreen(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        out = os.path.join(cls.folder.name, "stages")
+        form = jobs.default_form()
+        form.update(runs="3", breakdown=False)
+        design = os.path.join(jobs.EXAMPLES, "two_stage_I435T_I284W.ork")
+        run_job(jobs.run_arguments(design, [], form, out))
+        cls.path = os.path.join(out, "report.html")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def setUp(self):
+        from clusterduck.gui.app import App
+
+        self.app = App()
+        self.errors = []
+        self.app.report_callback_exception = lambda *error: self.errors.append(error)
+
+    def tearDown(self):
+        self.app.destroy()
+
+    def pump(self, seconds=0.2, until=None):
+        end = time.time() + seconds
+        while time.time() < end and not (until and until()):
+            self.app.update()
+            time.sleep(0.02)
+
+    def test_it_is_made_only_when_asked_for(self):
+        app, tab = self.app, self.app.animation
+        self.assertTrue(app.bind_all("<Control-Key-4>"))
+        app.show_animation()
+        self.pump()
+        self.assertEqual(app.tabs.index("current"), 3)
+        self.assertEqual(app.help_topic(), "animation")
+        self.assertEqual(tab.heading.cget("text"), "No report open")
+        self.assertTrue(app.reports.open_report(self.path))
+        tab.refresh()
+        self.assertEqual(str(tab.button.cget("text")), "Create animation")
+        self.assertIn("flat", tab.text.cget("text"))  # the design has no launch site
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.path),
+                                                     "animation.npz")))
+        self.assertEqual(self.errors, [])
+
+    def test_making_and_watching_one(self):
+        app, tab = self.app, self.app.animation
+        self.assertTrue(app.reports.open_report(self.path))
+        app.show_animation()
+        self.pump()
+        if not os.path.exists(os.path.join(os.path.dirname(self.path), "animation.npz")):
+            tab.create()
+            self.pump(240, until=lambda: tab.job is None)
+        self.pump(0.5)
+        if tab.scene is None and "cannot be shown" in tab.heading.cget("text"):
+            self.skipTest("no OpenGL here")
+        self.assertIsNotNone(tab.scene, tab.text.cget("text"))
+        cameras = list(tab.camera_box.cget("values"))
+        self.assertEqual(cameras, ["Follow Sustainer", "Follow Booster", "From the pad",
+                                   "Overview of the flight"])
+        self.assertGreater(len(tab.events.rows), 5)
+        # without a map there is nothing for its two switches to hide
+        self.assertEqual(tab.graphics_menu.entrycget("Hills", "state"), "disabled")
+        for index in range(len(cameras)):
+            tab.camera_box.current(index)
+            tab._camera_picked()
+            tab.render()
+
+        start = tab.time
+        tab.step(1)
+        self.assertGreater(tab.time, start)
+        tab.step(-1)
+        self.assertEqual(tab.time, start)
+        tab.space(tab.view)  # the space bar plays, unless a button has it
+        self.assertTrue(tab.playing)
+        self.pump(0.6)
+        self.assertGreater(tab.time, start + 0.2)
+        tab.space(tab.play_button)
+        self.assertTrue(tab.playing)
+        tab.toggle()
+        self.assertFalse(tab.playing)
+        tab.events.tree.selection_set("3")
+        self.pump()
+        self.assertAlmostEqual(tab.time, tab.scene.animation.events[3]["t"])
+        tab.restart()
+        self.assertEqual(tab.time, tab.scene.playback.start)
+
+        tab.graphics_menu.invoke("Information bar")
+        tab.graphics_menu.invoke("Name labels")
+        self.assertEqual((tab.graphics["bar"], tab.graphics["labels"], tab.graphics["paths"]),
+                         (False, False, True))
+        tab.graphics_menu.invoke("Low quality")
+        self.pump()
+        tab.render()
+        self.assertEqual(tab.graphics["quality"], "low")
+        from clusterduck.gui.animation_tab import saved_graphics
+
+        self.assertEqual(saved_graphics(), (tab.graphics, True))
+        app.toggle_dark()
+        self.pump()
+        tab.render()
+        app.toggle_dark()
+
+        tab.play()
+        app.show_reports()
+        self.pump()
+        self.assertFalse(tab.playing)  # not left running out of sight
+        app.show_animation()
+        self.pump()
+        self.assertIsNotNone(tab.view)
+        self.assertEqual(self.errors, [])
+        from clusterduck.gui import prefs
+
+        prefs.save(graphics={})
+
+
 class HelpPages(unittest.TestCase):
     """The help topics and the line of help for each setting."""
 
@@ -781,7 +902,8 @@ class HelpPages(unittest.TestCase):
         app.withdraw()
         try:
             for show, topic in ((app.show_design, "design"), (app.show_simulation, "simulate"),
-                                (app.show_reports, "reports")):
+                                (app.show_reports, "reports"),
+                                (app.show_animation, "animation")):
                 show()
                 app.update()
                 app.update()

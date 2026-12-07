@@ -918,8 +918,8 @@ def load_rocket(path, config=None, fill_motor=None):
         if stage.booster and stage.number < in_line[-1]:
             # OpenRocket separates a stage together with every stage numbered after it
             parser.warn(f"booster set '{stage.name}' is numbered before the stage '"
-                        f"{rocket.stages[in_line[-1]].name}' in line below it; separating it drops "
-                        "that stage as well, as OpenRocket does")
+                        f"{rocket.stages[in_line[-1]].name}' in line below it; OpenRocket drops "
+                        "that stage as well when the set separates, ClusterDuck does not")
     stages = [tree[original][0] for original in kept if not tree[original][2]]  # in line
     bodies = []
     for stage in stages:

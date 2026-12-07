@@ -207,8 +207,9 @@ Most likely to break, given the recent edits.
   - all 6 sounding stations, plus a station that doesn't exist
   - forecasts 1, 3 and 10 days ahead, which should switch from UKV to the
     global model to GFS
-- **Site and date checks:** the Florida default site is refused, and `past`
-  dates before March 2022 are refused.
+- **Site and date checks:** the Florida default site is refused, `past`
+  dates before 23 March 2021 are refused, and `past` dates before 12 August
+  2024 fly NOAA GFS (or are refused with `--weather-model ukmo`).
 - **Ensembles:** fewer runs than members, and more runs than members.
 - **Broken files:** a custom CSV with missing columns, unsorted or negative
   altitudes, or NaN values; a corrupt or empty `weather.json`.

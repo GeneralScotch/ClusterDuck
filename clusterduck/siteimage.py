@@ -48,6 +48,21 @@ def offset(origin, point):
     return east * EARTH_RADIUS, north * EARTH_RADIUS
 
 
+def wayback(site, folder=FOLDER):
+    """(release, credit) of the Esri Wayback release the saved image of the club pad at site was
+    taken from, or None if there is no saved image or it is today's imagery. The animation takes
+    the country around from the same release, so that the two match."""
+    key = pad_key(site)
+    if key not in PADS:
+        return None
+    path = os.path.join(folder, f"{key}.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        meta = json.load(handle)
+    return (meta["release"], meta["credit"]) if "release" in meta else None
+
+
 def load(site, folder=FOLDER):
     """The aerial image of the pad a run was launched from, or None if the site is not a club
     site with a known pad and a saved image. Launches typed at the club's point are taken to

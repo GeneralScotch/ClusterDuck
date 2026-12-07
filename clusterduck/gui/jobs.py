@@ -18,8 +18,8 @@ from ..motordb import default_database
 from ..motors import load_database
 from ..ork import load_xml
 from ..weather import MODELS as WEATHER_MODELS
-from ..weatherdata import (OPENROCKET_DEFAULT_SITE, PAST_START, SITES, STATIONS, parse_levels,
-                           parse_time, sounding_time, utc_now)
+from ..weatherdata import (OPENROCKET_DEFAULT_SITE, PAST_FROM, PAST_START, SITES, STATIONS,
+                           parse_levels, parse_time, sounding_time, utc_now)
 
 ROOT = cli.ROOT
 RESULTS = os.path.join(ROOT, "results")
@@ -96,7 +96,7 @@ MODEL_NAMES = {
     "forecast": {"": "Automatic: the best for the date",
                  "ukv": "Met Office UKV 2 km (about 2 days ahead)",
                  "ukmo": "Met Office global 10 km (about 7 days)", "gfs": "NOAA GFS global"},
-    "past": {"": "Automatic: Met Office global", "ukmo": "Met Office global 10 km",
+    "past": {"": "Automatic: Met Office or NOAA GFS", "ukmo": "Met Office global 10 km",
              "gfs": "NOAA GFS global"},
     "ensemble": {"": "Automatic: ECMWF", "ecmwf": "ECMWF ensemble (51 members)",
                  "gfs": "NOAA GFS ensemble (31 members)"},
@@ -354,15 +354,70 @@ def date_warning(form, now=None):
         return "that time has passed: choose the source 'Past forecast'"
     if source == "ensemble" and when < now - dt.timedelta(hours=48):
         return "ensembles are only offered for launches still to come"
-    if source == "past" and not PAST_START <= when <= now:
-        return (f"past forecasts run from {PAST_START:%Y-%m-%d} to now; for older launches use "
-                "a balloon sounding")
+    if source == "past" and when < PAST_START:
+        return (f"too far back: past forecasts start on {day_text(PAST_START)}; for older "
+                "launches use a balloon sounding")
+    if source == "past" and when > now:
+        return "that time is still to come: choose the source 'Live forecast'"
     if source == "sounding":
         try:
             sounding_time(when, now)
         except ValueError:
             return "balloons only exist for the past: use a forecast for a launch still to come"
     return ""
+
+
+def day_text(when):
+    """A day as '12 Aug 2024'."""
+    return f"{when.day} {when:%b %Y}"
+
+
+def _past_model(form):
+    model = form.get("weather_model", "").strip()
+    return "" if model == "auto" else model
+
+
+def model_note(form):
+    """(hint, warning) under the forecast model box: which model a past forecast flies."""
+    if effective_source(form) != "past":
+        return "", ""
+    text = form.get("launch_date", "").strip()
+    try:
+        when = parse_time(text) if text else None
+    except ValueError:
+        when = None
+    if when is not None and when < PAST_START:
+        return "", ""  # nothing will do: the date says so
+    cut = PAST_FROM["ukmo"]
+    since = f"{day_text(cut)} {cut:%H}:00 UTC"
+    early = when is not None and PAST_START <= when < cut
+    model = _past_model(form)
+    if model == "ukmo" and early:
+        return "", (f"the Met Office archive has no weather over height before {since}: choose "
+                    "NOAA GFS or Automatic")
+    if model == "" and early:
+        return (f"NOAA GFS for this date: the Met Office archive has no weather over height "
+                f"before {since}"), ""
+    if model == "":
+        return "the Met Office global model; NOAA GFS if it has nothing for that hour", ""
+    return "", ""
+
+
+def date_limits(form, now=None):
+    """(first, last, what): the days the chosen source has weather for, as dates (None where
+    open), and what the calendar calls that weather."""
+    source = effective_source(form)
+    now = now or utc_now()
+    if source == "past":
+        model = _past_model(form)
+        what = "Met Office past forecasts" if model == "ukmo" else "past forecasts"
+        return PAST_FROM.get(model, PAST_START).date(), now.date(), what
+    if source in ("forecast", "ensemble"):
+        what = "live forecasts" if source == "forecast" else "ensembles"
+        return (now - dt.timedelta(hours=48)).date(), None, what
+    if source == "sounding":
+        return None, now.date(), "balloon soundings"
+    return None, None, ""
 
 
 def split_date(text):

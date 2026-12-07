@@ -17,7 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from clusterduck import cli  # noqa: E402
 from clusterduck.flight import (BELOW_BURNOUT, BELOW_EJECTION, G0, NEVER, OWN_BURNOUT, PAD,  # noqa: E402
                                 ignition_plan)
-from clusterduck.montecarlo import Settings, draw_inputs, nominal_ignition, run_study  # noqa: E402
+from clusterduck.montecarlo import (Settings, draw_inputs, make_batch, nominal_ignition,  # noqa: E402
+                                    run_study)
 from clusterduck.motors import load_library, resolve_motors  # noqa: E402
 from clusterduck.ork import load_rocket  # noqa: E402
 from clusterduck.report import write_report  # noqa: E402
@@ -169,6 +170,44 @@ def fly(vehicle, **extra):
     return run_study(vehicle, Settings(**{**QUIET, **extra}))
 
 
+APOGEE, EJECTION = "<deployevent>apogee</deployevent>", "<deployevent>ejection</deployevent>"
+
+
+def built(name, text):
+    """The vehicle of a design given as text."""
+    path = os.path.join(_folder.name, name + ".ork")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    rocket = load_rocket(path)
+    return Vehicle(rocket, resolve_motors(rocket.slots, load_library([CURVE], []), rocket.warnings))
+
+
+def three_stage_text():
+    """two_stage_text with a stage between, which lights 0.5 s after the booster burns out; the
+    sustainer waits for its ejection charge."""
+    text = two_stage_text(ignition="automatic", separation="burnout")
+    start = text.rindex("<stage>")
+    end = text.index("</stage>", start) + len("</stage>")
+    middle = text[start:end].replace("Booster", "Middle").replace(
+        mount("automatic", 0.0, 3.0), mount("burnout", 0.5, 3.0))
+    return text[:start] + middle + "\n      " + text[start:]
+
+
+def with_second_motor(text, first, *second):
+    """text with another motor, mount(*second), beside the one whose motor mount is `first`."""
+    tube_end = first + "\n              </innertube>"
+    assert tube_end in text
+    return text.replace(tube_end, tube_end + f"""
+              <innertube>
+                <name>Second mount</name>
+                <axialoffset method="bottom">0.0</axialoffset>
+                <material type="bulk" density="680.0">Cardboard</material>
+                <length>0.095</length><outerradius>0.0125</outerradius><thickness>0.0004</thickness>
+                <radialposition>0.0</radialposition><radialdirection>0.0</radialdirection>
+                {mount(*second)}
+              </innertube>""")
+
+
 def tearDownModule():
     _folder.cleanup()
 
@@ -284,7 +323,7 @@ class Mass(unittest.TestCase):
         full = np.ones((1, 2))  # all the propellant still in
         top = vehicle.stacks[0].mass_properties(full[:, :1])
         whole = vehicle.stacks[1].mass_properties(full)
-        mass, x, _, _ = vehicle.part_properties(1, 2, full)
+        mass, x, _, _ = vehicle.part_properties(1, 0b11, full)
         self.assertGreater(float(mass[0]), 0.05)
         self.assertAlmostEqual(float(top[0][0] + mass[0]), float(whole[0][0]), places=9)
         self.assertAlmostEqual(float((top[0][0] * top[1][0] + mass[0] * x[0]) / whole[0][0]),
@@ -292,8 +331,8 @@ class Mass(unittest.TestCase):
 
     def test_burning_the_propellant_lightens_the_stage_that_leaves(self):
         vehicle = two_stage()
-        full = float(vehicle.part_properties(1, 2, np.ones((1, 2)))[0][0])
-        empty = float(vehicle.part_properties(1, 2, np.zeros((1, 2)))[0][0])
+        full = float(vehicle.part_properties(1, 0b11, np.ones((1, 2)))[0][0])
+        empty = float(vehicle.part_properties(1, 0b11, np.zeros((1, 2)))[0][0])
         self.assertLess(empty, full)
 
     def test_a_single_stage_vehicle_is_its_own_stack(self):
@@ -304,8 +343,8 @@ class Mass(unittest.TestCase):
 
     def test_the_stage_that_leaves_has_a_drag_area_of_its_own(self):
         vehicle = two_stage()
-        self.assertGreater(vehicle.stream_cda(1, 2), 0.0)
-        self.assertGreater(vehicle.tumble_cda(1, 2), vehicle.stream_cda(1, 2))
+        self.assertGreater(vehicle.stream_cda(1, 0b11), 0.0)
+        self.assertGreater(vehicle.tumble_cda(1, 0b11), vehicle.stream_cda(1, 0b11))
 
     def test_the_open_front_is_the_mouth_of_an_interstage_cone(self):
         # an interstage cone narrowing to 20 mm leaves a smaller flat front than the open
@@ -328,7 +367,7 @@ class Mass(unittest.TestCase):
                                                rocket.warnings))
         open_tube = two_stage()
         shrink = FRONT_FACE_CD * np.pi * (0.033**2 - 0.02**2)
-        self.assertLess(coned.stream_cda(1, 2), open_tube.stream_cda(1, 2) - 0.5 * shrink)
+        self.assertLess(coned.stream_cda(1, 0b11), open_tube.stream_cda(1, 0b11) - 0.5 * shrink)
 
 
 class Flying(unittest.TestCase):
@@ -419,7 +458,7 @@ class Flying(unittest.TestCase):
 
     def test_the_booster_lands_at_the_speed_its_parachute_allows(self):
         m = self.metrics(descent=True)
-        mass = float(self.vehicle.part_properties(1, 2, np.zeros((1, 2)))[0][0])
+        mass = float(self.vehicle.part_properties(1, 0b11, np.zeros((1, 2)))[0][0])
         density = float(atmosphere(np.array([0.0]))[0][0])
         cda = 0.8 * np.pi * 0.2**2
         expected = np.sqrt(2 * mass * G0 / (density * cda))
@@ -443,6 +482,73 @@ class Flying(unittest.TestCase):
         from test_clusterduck import demo_vehicle
         m = fly(demo_vehicle(), runs=2).metrics
         self.assertFalse([k for k in m if k.startswith(("sep_", "drop_", "airstart_"))])
+
+
+class HeldCharges(unittest.TestCase):
+    """A motor the tilt limit holds off never lights, so its ejection charge never fires."""
+
+    def flown(self, vehicle, **extra):
+        """The nominal run and one more, tilted so that an air-start is held off."""
+        s = Settings(**{**QUIET, "runs": 1, "rail_angle": 12.0, "airstart_max_tilt": 5.0,
+                        "descent": True, **extra})
+        batch = make_batch(vehicle, s, draw_inputs(vehicle, s), np.arange(2))
+        return batch, batch.run()[2]
+
+    def test_a_held_motor_fires_no_ejection_charge(self):
+        # the sustainer's parachute waits for its motor's charge; the booster stays on, and its
+        # own parachute opens at apogee as before
+        batch, info = self.flown(built("held", two_stage_text().replace(APOGEE, EJECTION, 1)))
+        self.assertEqual(info["held"].tolist(), [1.0, 1.0])
+        self.assertTrue(np.isinf(batch.charge_stage[:, 0]).all())
+        self.assertTrue(np.isinf(batch.deploy_due[:, 0]).all())
+        self.assertTrue(np.isnan(info["eject_time"]).all())
+        self.assertEqual(info["eject_motor"].tolist(), [0.0, 0.0])
+        self.assertTrue(np.isnan(info["eject_vz"]).all())
+        self.assertTrue(np.isnan(info["deploy_time"][:, 0]).all())
+        self.assertTrue(np.isfinite(info["deploy_time"][:, 1]).all())
+        # once the booster has left, the sustainer has nothing to come down under
+        vehicle = built("held_apart",
+                        two_stage_text(separation="burnout").replace(APOGEE, EJECTION))
+        _, info = self.flown(vehicle)
+        self.assertEqual(info["landing"].tolist(), [2, 2])  # landed without recovery
+        # the booster's motor did light: its charge fires as before, 3 s after burnout
+        np.testing.assert_allclose(info["deploy_time"][:, 1], vehicle.burn_time[1] + 3.001,
+                                   atol=0.002)
+
+    def test_a_motor_that_waits_for_a_held_one_fires_none_either(self):
+        batch, info = self.flown(built("held_chain", three_stage_text().replace(APOGEE, EJECTION)))
+        self.assertEqual(info["held"].tolist(), [2.0, 2.0])
+        self.assertTrue(np.isinf(batch.charge_stage[:, :2]).all())
+        self.assertTrue(np.isinf(batch.deploy_due[:, :2]).all())
+        self.assertTrue(np.isnan(info["eject_time"]).all())
+        self.assertTrue(np.isnan(info["deploy_time"][:, :2]).all())
+        self.assertTrue(np.isfinite(info["deploy_time"][:, 2]).all())  # the booster's
+
+    def test_the_other_motors_of_the_stage_still_fire_theirs(self):
+        # a second sustainer motor, due 1.5 s later and with a 1 s delay, would fire first
+        vehicle = built("held_one", with_second_motor(
+            two_stage_text(separation="burnout").replace(APOGEE, EJECTION, 1),
+            mount("burnout", 0.5, 5.0), "burnout", 2.0, 1.0))
+        _, free = self.flown(vehicle, airstart_max_tilt=0.0)
+        between = float(free["ignite_tilt"][0, :2].mean())  # holds only the later one
+        batch, info = self.flown(vehicle, airstart_max_tilt=between)
+        self.assertEqual(info["held"].tolist(), [1.0, 1.0])
+        np.testing.assert_allclose(info["eject_time"], batch.ends[:, 0] + 5.0)
+        self.assertEqual(info["eject_motor"].tolist(), [1.0, 1.0])
+        np.testing.assert_allclose(info["deploy_time"][:, 0], info["eject_time"] + 0.001,
+                                   atol=0.0011)
+
+    def test_a_stage_that_has_left_opens_nothing_for_a_motor_held_later(self):
+        # the booster's first motor is plugged; its second is due after the booster has left
+        plugged = mount("automatic", 0.0, "none")
+        text = two_stage_text(separation="ignition", separation_delay=2.0)
+        text = text.replace(APOGEE, EJECTION).replace(mount("automatic", 0.0, 3.0), plugged)
+        vehicle = built("held_left", with_second_motor(text, plugged, "burnout", 2.0, 1.0))
+        _, free = self.flown(vehicle, airstart_max_tilt=0.0)
+        self.assertTrue(np.isfinite(free["deploy_time"][:, 1]).all())
+        batch, info = self.flown(vehicle)
+        self.assertTrue((info["sep_time"][:, 0] < batch.ignition[:, 2]).all())
+        self.assertTrue(np.isnan(info["deploy_time"][:, 1]).all())
 
 
 class Reporting(unittest.TestCase):

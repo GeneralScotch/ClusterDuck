@@ -81,8 +81,8 @@ def open_meteo(when, levels=(1000, 925, 850, 700), heights=(), members=0, elevat
 class Service:
     """Stands in for the weather services; remembers what was asked."""
 
-    def __init__(self, when, ukv_covers=True):
-        self.when, self.ukv_covers, self.urls = when, ukv_covers, []
+    def __init__(self, when, ukv_covers=True, ukmo_aloft=True):
+        self.when, self.ukv_covers, self.ukmo_aloft, self.urls = when, ukv_covers, ukmo_aloft, []
 
     def __call__(self, url):
         self.urls.append(url)
@@ -91,6 +91,8 @@ class Service:
         if model == "ukmo_uk_deterministic_2km":
             return open_meteo(self.when, levels=(), heights=(50, 200, 1000, 3000, 6000),
                               missing=not self.ukv_covers)
+        if model == "ukmo_global_deterministic_10km" and not self.ukmo_aloft:
+            return open_meteo(self.when, levels=())  # ground values only, as in its old archive
         members = 3 if "ensemble" in url else 0
         return open_meteo(self.when, levels=(925, 850, 700, 500, 300), members=members)
 
@@ -357,6 +359,38 @@ class Downloads(unittest.TestCase):
         with self.assertRaisesRegex(wd.WeatherError, "balloon"):
             wd.download(self.request("past", hours=-60000)[0], [], service, NOW)
 
+    def test_past_forecasts_before_the_met_office_archive_use_gfs(self):
+        cut = wd.PAST_FROM["ukmo"]
+        self.assertEqual(wd.past_choices("auto", cut, NOW), ("ukmo", "gfs"))
+        self.assertEqual(wd.past_choices("auto", cut - dt.timedelta(hours=1), NOW), ("gfs",))
+        self.assertEqual(wd.past_choices("gfs", wd.PAST_START, NOW), ("gfs",))
+        with self.assertRaisesRegex(wd.WeatherError, "2024-08-12 06:00 UTC"):
+            wd.past_choices("ukmo", cut - dt.timedelta(hours=1), NOW)
+        with self.assertRaisesRegex(wd.WeatherError, "balloon"):
+            wd.past_choices("auto", wd.PAST_START - dt.timedelta(hours=1), NOW)
+        with self.assertRaisesRegex(wd.WeatherError, "ukmo or gfs"):
+            wd.past_choices("ukv", cut, NOW)
+
+        when = dt.datetime(2023, 6, 10, 12)  # the Met Office archive has only ground values
+        request = wd.Request("past", "auto", f"{when:%Y-%m-%d %H}:00", 52.9, -1.2)
+        service, warnings = Service(when, ukmo_aloft=False), []
+        weather, _ = wd.download(request, warnings, service, NOW)
+        self.assertEqual(len(service.urls), 1)  # straight to GFS
+        self.assertIn("gfs_global", service.urls[0])
+        self.assertIn("NOAA GFS past forecast", weather.source)
+        self.assertEqual(warnings, [])
+
+    def test_a_past_forecast_with_nothing_aloft_falls_back_to_gfs(self):
+        request, when = self.request("past", hours=-2000)
+        service, warnings = Service(when, ukmo_aloft=False), []
+        weather, _ = wd.download(request, warnings, service, NOW)
+        self.assertEqual([("ukmo_global" in u, "gfs_global" in u) for u in service.urls],
+                         [(True, False), (False, True)])
+        self.assertIn("NOAA GFS", weather.source)
+        self.assertIn("not used: Met Office global 10 km", warnings[0])
+        with self.assertRaisesRegex(wd.WeatherError, "no upper-air data"):
+            wd.download(wd.Request("past", "ukmo", request.time, 52.9, -1.2), [], service, NOW)
+
     def test_a_download_is_kept_and_reused(self):
         request, when = self.request()
         with tempfile.TemporaryDirectory() as folder:
@@ -612,10 +646,95 @@ class Form(unittest.TestCase):
         now = dt.datetime(2026, 6, 10, 12)
         for source, date, expected in (("forecast", "2026-06-01", "Past forecast"),
                                        ("forecast", "2026-06-12", ""), ("past", "", "needs a date"),
-                                       ("past", "2020-01-01", "run from"),
+                                       ("past", "2021-03-22 23:00", "too far back"),
+                                       ("past", "2021-03-23 00:00", ""),
+                                       ("past", "2026-06-11", "still to come"),
                                        ("sounding", "2026-07-01", "only exist for the past")):
             warning = jobs.date_warning({"weather_source": source, "launch_date": date}, now)
             self.assertIn(expected, warning) if expected else self.assertEqual(warning, "")
+
+    def test_past_forecast_model_notes_and_calendar_limits(self):
+        old = {"weather_source": "past", "weather_model": "", "launch_date": "2023-06-10 12:00"}
+        self.assertIn("NOAA GFS for this date", jobs.model_note(old)[0])
+        hint, warning = jobs.model_note(dict(old, weather_model="ukmo"))
+        self.assertEqual(hint, "")
+        self.assertIn("before 12 Aug 2024 06:00 UTC", warning)
+        self.assertIn("Met Office global model;", jobs.model_note(dict(old, launch_date="2025-01-01"))[0])
+        self.assertEqual(jobs.model_note(dict(old, weather_model="ukmo", launch_date="2024-08-12 06:00")),
+                         ("", ""))
+        self.assertEqual(jobs.model_note(dict(old, weather_model="gfs")), ("", ""))
+        self.assertEqual(jobs.model_note(dict(old, launch_date="2021-02-01")), ("", ""))
+        self.assertEqual(jobs.model_note({"weather_source": "forecast"}), ("", ""))
+
+        now = dt.datetime(2026, 6, 10, 12)
+        self.assertEqual(jobs.date_limits({"weather_source": "past"}, now),
+                         (dt.date(2021, 3, 23), dt.date(2026, 6, 10), "past forecasts"))
+        self.assertEqual(jobs.date_limits({"weather_source": "past", "weather_model": "ukmo"}, now)[0],
+                         dt.date(2024, 8, 12))
+        self.assertEqual(jobs.date_limits({"weather_source": "forecast"}, now)[:2],
+                         (dt.date(2026, 6, 8), None))
+        self.assertEqual(jobs.date_limits({"weather_source": "sounding"}, now)[:2],
+                         (None, dt.date(2026, 6, 10)))
+        self.assertEqual(jobs.date_limits({"weather_source": "custom"}, now), (None, None, ""))
+
+    def test_calendar_words_and_months(self):
+        from clusterduck.gui import datepicker as dp
+
+        today = dt.date(2026, 6, 10)
+        past = (dt.date(2021, 3, 23), today, "past forecasts")
+        self.assertEqual(dp.month_note(past, dt.date(2021, 2, 28), today),
+                         ("Too far back: past forecasts start on 23 Mar 2021.", True))
+        self.assertEqual(dp.month_note(past, dt.date(2021, 3, 1), today),
+                         ("Past forecasts: 23 Mar 2021 to today.", False))
+        self.assertEqual(dp.month_note(past, dt.date(2026, 7, 1), today),
+                         ("Too far ahead: past forecasts end today.", True))
+        self.assertEqual(dp.month_note((dt.date(2026, 6, 8), None, "live forecasts"), today, today),
+                         ("Live forecasts: from 8 Jun 2026.", False))
+        self.assertEqual(dp.month_note((None, None, ""), today, today), ("", False))
+        self.assertEqual(dp.add_months(dt.date(2024, 3, 31), -1), dt.date(2024, 2, 29))
+        self.assertEqual(dp.add_months(dt.date(2024, 1, 15), -12), dt.date(2023, 1, 15))
+        self.assertEqual(dp.add_months(dt.date(2024, 12, 15), 1), dt.date(2025, 1, 15))
+        self.assertEqual(dp.shown_text("2026-06-14"), "Sun 14 Jun 2026")
+        self.assertEqual(dp.shown_text(" soon "), "soon")
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_calendar_picks_a_day_and_warns_when_too_far_back(self):
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            dialog = app.simulate.set_up_weather()
+            dialog.vars["weather"].set("advanced")
+            dialog.vars["weather_source"].set("past")
+            dialog.date.set("2021-04-10")
+            app.update()
+            box = dialog.date_box
+            self.assertEqual(box.get(), "Sat 10 Apr 2021")
+            box.open()
+            calendar = box.popup
+            calendar.move_months(-1)  # March 2021: the days before the 23rd are struck through
+            struck = [c.day.day for c in calendar.cells if c.day and calendar.out_of_reach(c.day)]
+            self.assertEqual(struck, list(range(1, 23)))
+            self.assertIn("23 Mar 2021", calendar.note.cget("text"))
+            calendar.move_months(-1)  # February: nothing at all
+            self.assertIn("Too far back", calendar.note.cget("text"))
+            calendar.choose(dt.date(2021, 2, 14))
+            self.assertIsNone(box.popup)
+            self.assertFalse(calendar.winfo_exists())
+            self.assertEqual(dialog.vars["launch_date"].get(), "2021-02-14")
+            self.assertIn("too far back", dialog.notes["launch_date"].cget("text"))
+            dialog.date.set("2023-06-10")
+            dialog.vars["weather_model"].set("ukmo")
+            self.assertIn("12 Aug 2024", dialog.notes["weather_model"].cget("text"))
+            dialog.vars["weather_model"].set("")
+            self.assertIn("NOAA GFS for this date", dialog.notes["weather_model"].cget("text"))
+            box.open()
+            box.popup.event_generate("<Escape>")
+            self.assertIsNone(box.popup)
+            self.assertEqual(dialog.date.get(), "2023-06-10")
+        finally:
+            app.destroy()
 
     def test_date_boxes_and_uk_time(self):
         self.assertEqual(jobs.split_date("2026-06-14 13:00"), ("2026-06-14", "13"))

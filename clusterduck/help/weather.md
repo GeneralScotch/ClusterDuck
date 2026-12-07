@@ -13,7 +13,7 @@ The weather decides how far the rocket drifts and how its flight bends in the wi
 
 - **Live forecast:** from Open-Meteo. The Met Office UKV 2 km model is used up to about 2 days ahead, the Met Office global model up to about 7 days, then NOAA GFS.
 - **Forecast ensemble:** many forecasts at once (51 from ECMWF, or 31 from NOAA). Each run flies a different one, so the spread of the weather shows in the results.
-- **Past forecast:** what was forecast for a time in the past, from March 2022.
+- **Past forecast:** what was forecast for a time in the past, back to 23 March 2021. *Automatic* uses the Met Office global model from 12 August 2024, 06:00 UTC, and NOAA GFS before that: the Met Office archive holds only ground values for older dates. GFS is also used if the Met Office forecast is missing for the hour.
 - **Balloon sounding:** a University of Wyoming balloon ascent at 00 or 12 UTC from the nearest of Lerwick, Albemarle, Watnall, Camborne, Herstmonceux or Castor Bay (or pick one).
 - **My CSV file:** columns `altitude_m` (above sea level) and any of `temperature_c`, `pressure_hpa`, and `wind_speed_ms` with `wind_from_deg`.
 - **Weather from an earlier run:** the `weather.json` a previous run left in its results folder.
@@ -21,7 +21,7 @@ The weather decides how far the rocket drifts and how its flight bends in the wi
 
 ## Choosing the site and time
 
-Pick a UK club field from the list, or type a latitude and longitude. Some of the listed points are a postcode or village near the field rather than on it. The date and time are in **UTC**; *Now* fills in the present. A design still at OpenRocket's default site in Florida is refused until you give a real site.
+Pick a UK club field from the list, or type a latitude and longitude. Some of the listed points are a postcode or village near the field rather than on it. The date and time are in **UTC**. Click the date to pick a day from the calendar: ‹ and › change the month, « and » the year, and the keys work too (arrows, Page Up and Page Down, Shift for a year, Home for today, Enter to pick). Days the chosen source has no weather for are struck through, and the foot of the calendar warns when you go too far back or ahead. *Now* empties the date, so the run uses the time it starts. A design still at OpenRocket's default site in Florida is refused until you give a real site.
 
 ## What is sent over the internet
 

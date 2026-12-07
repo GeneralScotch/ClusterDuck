@@ -1,0 +1,11 @@
+{
+  "image": "mach.jpg",
+  "centre_lat": 55.436026,
+  "centre_lon": -5.690639,
+  "metres_per_pixel": 1.3551473896685868,
+  "zoom": 16,
+  "credit": "Imagery: Esri (Wayback 2025-03-27), Maxar, Earthstar Geographics, and the GIS User Community",
+  "fetched": "2026-12-07",
+  "release": 6543,
+  "release_date": "2025-03-27"
+}

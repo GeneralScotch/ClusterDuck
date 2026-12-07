@@ -5,6 +5,7 @@
     python -m clusterduck myrocket.ork --motors motors/ --runs 500 --ignition-sigma 80
     python -m clusterduck myrocket.ork --weather multilayer --wind-levels 0,3,270,0.3 500,7,290,0.8
     python -m clusterduck myrocket.ork --weather advanced --lat 52.9 --lon -1.2
+    python -m clusterduck --animate results/myrocket
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
 from . import safety
+from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
 from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
@@ -59,6 +61,9 @@ def build_parser():
     p.add_argument("--info", action="store_true", help="only show what was read from the design")
     p.add_argument("-o", "--out", help="output folder (default: results/<design name>)")
     p.add_argument("--open", action="store_true", help="open the report in your browser")
+    p.add_argument("--animate", metavar="REPORT",
+                   help="make the animation data of a finished study (its folder or report.html): "
+                        "the run nearest the median, flown again")
 
     g = p.add_argument_group("Monte Carlo")
     g.add_argument("-n", "--runs", type=int, default=300)
@@ -404,6 +409,22 @@ def load_vehicle(args):
     return rocket, vehicle
 
 
+def animate(target):
+    """Fly the median run of a finished study again, for its animation."""
+    from . import animation
+
+    def progress(part):
+        print(f"  Animating: {100 * part:.0f} %", flush=True)
+
+    print(f"  {safety.TITLE}: {safety.SHORT}")
+    try:
+        path = animation.create(target, progress, say=lambda text: print(f"  {text}", flush=True))
+    except (OrkError, ValueError, OSError) as exc:
+        sys.exit(f"Error: {exc}")
+    print(f"  Animation: {os.path.abspath(path)}")
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -414,6 +435,8 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     validate(parser, args)
+    if args.animate:
+        return animate(args.animate)
     if args.demo:
         args.design = args.design or os.path.join(ROOT, "examples", "demo_cluster.ork")
     if args.update_motors is not None:
@@ -433,6 +456,7 @@ def main(argv=None):
     print("  See the Safety section of README.md.")
     try:
         rocket, vehicle = load_vehicle(args)
+        source = Source.of(args)
     except (OrkError, ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
 
@@ -519,7 +543,7 @@ def main(argv=None):
                               extra_runs, stage)
 
     print("\n  Drawing charts...", flush=True)
-    report = write_report(folder, vehicle, study, variants, sweep_results)
+    report = write_report(folder, vehicle, study, variants, sweep_results, source=source)
 
     print("\n  Results")
     for key, value, note in headline(vehicle, study):

@@ -342,14 +342,32 @@ class Flying(unittest.TestCase):
         self.assertTrue(np.isfinite(m["landing_distance"]).all())  # and so does the core
         self.assertGreater(float(m["drop_rate_1"][0]), 1.0)
 
+    def test_two_booster_sets_on_one_core_leave_and_land_on_their_own(self):
+        # one booster each side: whichever leaves first must not take the other with it
+        sets = (assembly(count=1, parts="booster a", extras=BOOSTER_CHUTE)
+                + assembly(count=1, angle=180.0, parts="booster b", extras=BOOSTER_CHUTE))
+        vehicle = vehicle_of(sets)
+        self.assertEqual(vehicle.leaving(1), 0b010)
+        self.assertEqual(vehicle.leaving(2), 0b100)
+        m = self.metrics(vehicle, runs=30, seed=4, separation_sigma=0.05, descent=True,
+                         wind=4.0)
+        for k in (1, 2):
+            self.assertTrue(np.isfinite(m[f"sep_time_{k}"]).all(), k)
+            self.assertTrue(np.isfinite(m[f"drop_distance_{k}"]).all(), k)
+        self.assertAlmostEqual(float(m["drop_distance_1"][0]), float(m["drop_distance_2"][0]),
+                               delta=0.02 * float(m["drop_distance_1"][0]))
+        self.assertAlmostEqual(float(np.median(m["drop_distance_1"])),
+                               float(np.median(m["drop_distance_2"])),
+                               delta=0.05 * float(np.median(m["drop_distance_1"])))
+
     def test_a_booster_with_a_nose_cone_has_no_flat_front(self):
         flat = FRONT_FACE_CD * np.pi * 0.02**2 * 2  # what a flat front on both copies would add
-        self.assertLess(self.vehicle.stream_cda(1, 2), flat)
+        self.assertLess(self.vehicle.stream_cda(1, 0b11), flat)
 
     def test_an_unstable_booster_flies_nose_first_until_it_tips_past_60_degrees(self):
         # the finless boosters are unstable alone: OpenRocket 26.11 flies them on until their
         # smoothed angle of attack passes 60 degrees, a fraction of a second, then they tumble
-        self.assertLess(float(self.vehicle.stage_margin(1, 2, np.array([0.6]))[0]), 0.0)
+        self.assertLess(float(self.vehicle.stage_margin(1, 0b11, np.array([0.6]))[0]), 0.0)
         m = self.metrics(descent=True, wind=4.0)
         sep, tumble = float(m["sep_time_1"][0]), float(m["drop_tumble_time_1"][0])
         self.assertGreater(tumble, sep + 0.02)
@@ -357,8 +375,8 @@ class Flying(unittest.TestCase):
 
     def test_the_stage_turns_as_its_normal_force_says(self):
         full = np.ones((1, self.vehicle.n_motors))
-        _, x_cg, _, _ = self.vehicle.part_properties(1, 2, full)
-        force, x_cp, inertia = self.vehicle.part_pitch(1, 2, x_cg, full)
+        _, x_cg, _, _ = self.vehicle.part_properties(1, 0b11, full)
+        force, x_cp, inertia = self.vehicle.part_pitch(1, 0b11, x_cg, full)
         self.assertEqual(len(force), len(Vehicle.PITCH_SINES))
         self.assertGreater(force[0], 0.0)
         self.assertGreater(force[-1], force[0])  # the body cross-flow adds at large angles

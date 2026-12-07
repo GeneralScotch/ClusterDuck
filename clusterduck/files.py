@@ -39,7 +39,7 @@ class Layers:
     transonic: bool = True  # transonic flight
     supersonic: bool = True  # and supersonic flight
     sigma: bool = True      # the landing map's 1 and 2 sigma areas
-    heatmap: int = -1       # the stage whose landings the map shades (0 the top), -1 none
+    heatmap: int = 0        # the stage the landing heatmap shows (0 the top)
     # set only by the display menu, so that each of its choices keeps its own look
     rail_spread: bool = True   # rail shading shows the spread of exit times, not the median run's
     single_runs: bool = True   # run paths, the nominal run's CG and the panel of single motors
@@ -64,7 +64,7 @@ CONTROLS = {"thrust": _SPREAD_CHART, "centre_of_thrust": _SPREAD_CHART,
             "flight_ascent": _SPREAD_CHART + ("limits",),
             "worst_run": ("rail",) + _SPEEDS}
 # the switches of the other charts that can be redrawn, and of every such chart
-MAP_CONTROLS = {"landing_map": ("sigma", "heatmap")}
+MAP_CONTROLS = {"landing_map": ("sigma",), "landing_heatmap": ("heatmap",)}
 SWITCHABLE = {**CONTROLS, **MAP_CONTROLS}
 
 
@@ -84,8 +84,10 @@ def menu_view(layers):
 def stored_view(name, layers):
     """The menu choice whose picture in the report already shows chart `name` with these
     layers, or None if the chart has to be redrawn."""
-    if name == "landing_map":  # the report holds it with the areas and no heatmap
-        return "all" if layers.sigma and layers.heatmap < 0 else None
+    if name == "landing_map":  # the report holds it with the areas
+        return "all" if layers.sigma else None
+    if name == "landing_heatmap":  # the report lists the top stage's; the GUI draws the others
+        return "all" if layers.heatmap == 0 else None
     used = CONTROLS[name]
     if not all(getattr(layers, key) for key in ("rail", "limits") + _SPEEDS if key in used):
         return None
@@ -195,6 +197,24 @@ class Report:
             raise ValueError(f"{FILE} is missing from the report's folder")
         return ChartData.load(path, self.data_token)
 
+    def replay(self):
+        """What was saved to fly the study's runs again. Raises ValueError if there is none."""
+        from .replay import FILE, MISSING, Replay
+
+        path = os.path.join(self.folder, FILE)
+        if not self.data_token or not os.path.isfile(path):
+            raise ValueError(MISSING)
+        return Replay.load(path, self.data_token)
+
+    def animation(self):
+        """The animation made of this study. Raises ValueError if there is none."""
+        from .animation import FILE, Animation
+
+        path = os.path.join(self.folder, FILE)
+        if not os.path.isfile(path):
+            raise ValueError("no animation has been made of this report yet")
+        return Animation.load(path, self.data_token)
+
     def table(self, title, index=0):
         """(header, rows) of a table in the named section, or None."""
         for section in self.sections:
@@ -276,8 +296,8 @@ class _Reader(HTMLParser):
                     self._section().variants[of, view] = (name, source)
                     break
             else:
-                # data-replaces: an older kind that also dropped runs; data-heatmap: the
-                # landing map shaded for one stage, which the Reports tab draws itself
+                # data-replaces: an older kind that also dropped runs; data-heatmap: a
+                # heatmap of another stage, which the Reports tab draws itself
                 if "data-replaces" not in attributes and "data-heatmap" not in attributes:
                     self._section().images.append((name, source))
         elif tag == "table":

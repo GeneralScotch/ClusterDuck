@@ -281,8 +281,9 @@ SEPARATION_EVENTS = ("launch", "ignition", "burnout", "ejection", "upperignition
 class Stage:
     """One stage, numbered as OpenRocket numbers them: down the tree of the design, so a set of
     boosters on a stage comes right after it. 0 is the sustainer. Its separation settings say
-    when it leaves; stage 0 has none. Separating a stage lets go of it and every stage numbered
-    after it, as in OpenRocket."""
+    when it leaves; stage 0 has none. Separating a stage lets go of it and every stage that
+    hangs from it (the stages below it in line and the boosters on them), but not a booster
+    set beside it on the same stage: each side booster leaves on its own."""
     name: str
     number: int
     separation: str = "never"  # one of SEPARATION_EVENTS
@@ -325,10 +326,17 @@ class Rocket:
 
     def upper(self, count):
         """The rocket that is left when only the top `count` stages are still attached."""
-        keep = lambda items: [i for i in items if i.stage < count]  # noqa: E731
+        return self.only(range(count))
+
+    def only(self, numbers):
+        """The rocket made of just these stages (any of them, such as the sustainer, the core
+        and one of two side boosters after the other has left)."""
+        numbers = set(numbers)
+        keep = lambda items: [i for i in items if i.stage in numbers]  # noqa: E731
         return replace(self, segments=keep(self.segments), fins=keep(self.fins),
                        mass_items=keep(self.mass_items), slots=keep(self.slots),
-                       recovery=keep(self.recovery), stages=self.stages[:count],
+                       recovery=keep(self.recovery),
+                       stages=[s for i, s in enumerate(self.stages) if i in numbers],
                        warnings=list(self.warnings))
 
     @property
