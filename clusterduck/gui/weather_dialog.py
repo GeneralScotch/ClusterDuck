@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .. import helptext
-from ..weatherdata import SITES, STATIONS, nearest_station, parse_levels, parse_time
+from ..weatherdata import STATIONS, nearest_station, parse_levels, parse_time
 from . import jobs
 from . import theme
 from .datepicker import DateBox
@@ -42,8 +42,8 @@ FILE_TYPES = {"custom": ("CSV files", "*.csv"), "saved": ("Saved weather", "*.js
 ONLINE_NOTE = ("This is downloaded when the simulation runs; the site and time asked for are sent "
                "to the weather service.")
 REFERENCES = {"": "automatic", "msl": "above sea level", "agl": "above the ground"}
-DESIGN_SITE = "The design's site"
-TYPED_SITE = "As typed below"
+SITE_HELP = ("The launch site is chosen under Essentials on the Simulate tab, for every weather "
+             "model. The forecast is fetched for it.")
 NEAREST = "Nearest to the launch site"
 LEVEL_HEADINGS = ("Altitude (m)", "Speed (m/s)", "From (deg)", "Turbulence (m/s)")
 
@@ -257,15 +257,9 @@ class WeatherDialog(tk.Toplevel):
         self.date.trace_add("write", lambda *a: self.date_changed())
         self.hour.trace_add("write", lambda *a: self.hour_changed())
 
-        self.site = ttk.Combobox(frame, state="readonly", width=38,
-                                 values=[DESIGN_SITE] + [v[0] for v in SITES.values()]
-                                 + [TYPED_SITE])
-        self.site.bind("<<ComboboxSelected>>", lambda e: self.pick_site())
-        attach("Pick a UK club field, the design's own site, or type a latitude and longitude "
-               "below.", self.site)
+        self.site = ttk.Label(frame)  # set on the Simulate tab, for every model
+        attach(SITE_HELP, self.site)
         row("site", 4, "Launch site", self.site, "site")
-        row("lat", 6, "Latitude", self._entry(frame, "lat"), "lat")
-        row("lon", 8, "Longitude (east +)", self._entry(frame, "lon"), "lon")
 
         row("model", 10, "Forecast model",
             self._choice(frame, "weather_model", jobs.MODEL_NAMES["forecast"], 40),
@@ -405,17 +399,6 @@ class WeatherDialog(tk.Toplevel):
         self.hour.set("")
         self.date.set("")
 
-    def pick_site(self):
-        chosen = next((v for v in SITES.values() if v[0] == self.site.get()), None)
-        if chosen:
-            self.vars["lat"].set(f"{chosen[1]:g}")
-            self.vars["lon"].set(f"{chosen[2]:g}")
-        elif self.site.get() == DESIGN_SITE:
-            self.vars["lat"].set("")
-            self.vars["lon"].set("")
-        else:
-            self.entries["lat"].focus_set()
-
     def browse(self):
         source = self.vars["weather_source"].get()
         folder = jobs.RESULTS if source == "saved" and os.path.isdir(jobs.RESULTS) else jobs.ROOT
@@ -438,11 +421,11 @@ class WeatherDialog(tk.Toplevel):
         source = form["weather_source"]
         shown = {"source"}
         if source in jobs.MODEL_NAMES:  # forecast, ensemble, past
-            shown |= {"date", "site", "lat", "lon", "model", "refresh"}
+            shown |= {"date", "site", "model", "refresh"}
         elif source == "sounding":
             shown |= {"date", "station", "file", "refresh"}
             if not form["station"] and not form["weather_file"].strip():
-                shown |= {"site", "lat", "lon"}  # needed to find the nearest station
+                shown.add("site")  # needed to find the nearest station
         elif source in ("custom", "saved"):
             shown.add("file")
         return shown
@@ -457,7 +440,7 @@ class WeatherDialog(tk.Toplevel):
                     found[("row", number)] = problem
             keys = ("launch_temp", "launch_pressure")
         elif form["weather"] == "advanced":
-            keys = tuple(k for k in ("launch_date", "lat", "lon") if k in jobs.source_settings(form))
+            keys = ("launch_date",) if "launch_date" in jobs.source_settings(form) else ()
         else:
             keys = ()
         for key in keys:
@@ -556,8 +539,8 @@ class WeatherDialog(tk.Toplevel):
                     widget.grid()
                 else:
                     widget.grid_remove()
-        for name, note in (("date", "launch_date"), ("site", "site"), ("lat", "lat"),
-                           ("lon", "lon"), ("model", "weather_model"), ("station", "station"),
+        for name, note in (("date", "launch_date"), ("site", "site"),
+                           ("model", "weather_model"), ("station", "station"),
                            ("file", "weather_file")):
             if name not in shown:
                 self.say(note)
@@ -571,7 +554,7 @@ class WeatherDialog(tk.Toplevel):
         if "date" in shown:
             self.update_date(form, found, from_file)
         if "site" in shown:
-            self.update_site(form, found)
+            self.update_site()
         if "station" in shown:
             self.update_station(form, from_file)
         if "file" in shown:
@@ -614,26 +597,20 @@ class WeatherDialog(tk.Toplevel):
             hint = f"{when:%a %d %b, %H}:00 UTC is {local:%H}:00 UK time ({zone})"
         self.say("launch_date", hint, jobs.date_warning(form), error)
 
-    def update_site(self, form, found):
+    def update_site(self):
+        """Show the launch site set on the Simulate tab, which the weather is fetched for."""
+        form = self.tab.values()
         latitude, longitude = form["lat"].strip(), form["lon"].strip()
-        typed = bool(latitude or longitude)
-        self.site.set(jobs.club_site(latitude, longitude)
-                      or (TYPED_SITE if typed else DESIGN_SITE))
-        design, why = jobs.design_site(self.conditions, self.loaded)
-        hint = warning = ""
-        if jobs.club_site(latitude, longitude):
-            hint = "the point may be a postcode or village near the field, not the field itself"
-        elif not typed:
-            if design:
-                hint = f"the design's site: {design[0]:.4f}, {design[1]:.4f}"
-            else:
-                warning = f"{why[0].upper()}{why[1:]}. Pick a club site or type your own."
-        self.say("site", hint, warning)
-        for index, key in enumerate(("lat", "lon")):
-            hint = ""
-            if not form[key].strip() and design and not typed:
-                hint = f"empty = the design's {design[index]:.4f}"
-            self.say(key, hint, error=found.get(key, "") if key in self.left else "")
+        words, warning = jobs.site_summary(form, self.conditions, self.loaded)
+        club = jobs.club_site(latitude, longitude)
+        self.site.configure(text=club or ("none" if warning else words))
+        if warning:
+            self.say("site", warning=f"{words} It is on the Simulate tab, under Essentials.")
+        elif club:
+            self.say("site", f"{words}. The point may be a postcode or village near the field, "
+                             "not the field itself. Change the site on the Simulate tab.")
+        else:
+            self.say("site", "Change the site on the Simulate tab, under Essentials.")
 
     def update_station(self, form, from_file):
         box = self.rows["station"][1]
@@ -641,9 +618,10 @@ class WeatherDialog(tk.Toplevel):
         hint = ""
         if not form["station"] and not from_file:
             site = jobs.design_site(self.conditions)[0]
-            if form["lat"].strip() or form["lon"].strip():
+            typed = self.tab.values()
+            if typed["lat"].strip() or typed["lon"].strip():
                 try:
-                    site = float(form["lat"]), float(form["lon"])
+                    site = float(typed["lat"]), float(typed["lon"])
                 except ValueError:
                     site = None
             if site:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
 import sys
 import time
 import webbrowser
@@ -28,11 +29,11 @@ except ImportError as exc:
 
 from .chartdata import TRANSONIC_MACH
 from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, Settings, breakdown,
-                         nominal_ignition, run_study, sweep)
+                         nominal_ignition, rated_ejection_delays, run_study, sweep)
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
-from . import safety
+from . import ohduck, safety
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
@@ -129,6 +130,14 @@ def build_parser():
     g.add_argument("--rail-azimuth", type=float, default=0.0, help="compass direction of the tilt")
     g.add_argument("--roll", type=float, default=0.0, help="rotate the rocket on the rail, deg")
     g.add_argument("--altitude", type=float, help="launch site altitude, m")
+    g.add_argument("--lat", type=float,
+                   help="launch site latitude, with any weather model: it places the landing "
+                        "map, the 3D ground and search maps, and advanced weather is fetched for "
+                        "it (default: the design's)")
+    g.add_argument("--lon", type=float, help="launch site longitude, east positive")
+    g.add_argument("--site", choices=SITES,
+                   help="a UK club launch site instead of --lat and --lon ("
+                        + ", ".join(f"{k} {v[0].split(',')[0]}" for k, v in SITES.items()) + ")")
 
     g = p.add_argument_group("weather")
     g.add_argument("--weather", choices=("auto",) + WEATHER_MODELS, default="auto",
@@ -155,16 +164,38 @@ def build_parser():
     g.add_argument("--weather-model", choices=FORECAST_MODELS,
                    help="advanced: forecast model: ukv, ukmo or gfs; ensemble: ecmwf or gfs")
     g.add_argument("--launch-date", metavar="'YYYY-MM-DD HH:MM'", help="advanced: UTC")
-    g.add_argument("--lat", type=float, help="advanced: launch site latitude (default: the design's)")
-    g.add_argument("--lon", type=float, help="advanced: launch site longitude, east positive")
-    g.add_argument("--site", choices=SITES,
-                   help="advanced: a UK club launch site instead of --lat and --lon ("
-                        + ", ".join(f"{k} {v[0].split(',')[0]}" for k, v in SITES.items()) + ")")
     g.add_argument("--station", metavar="NUMBER",
                    help="advanced: sounding station (default: the nearest of "
                         + ", ".join(f"{n} {v[0].split(',')[0]}" for n, v in STATIONS.items()) + ")")
     g.add_argument("--weather-refresh", action="store_true",
                    help="download again even if the output folder already holds this weather")
+
+    g = p.add_argument_group("OhDuck: where to look when recovery ducks up")
+    g.add_argument("--search-pack", action="store_true",
+                   help="before the launch: map where every part would come down for every way "
+                        "the recovery could fail, as offline pages in <out>/search_pack (no study "
+                        "is run unless --study-too is given)")
+    g.add_argument("--study-too", action="store_true",
+                   help="with --search-pack, run the study first as well")
+    g.add_argument("--search", action="store_true",
+                   help="map where to look after the failure described by --fail-device, "
+                        "--fail-charge, --fail-separation, --fail-motor or --cord-broke, in "
+                        "<out>/search (any of the first three or --cord-broke implies it)")
+    g.add_argument("--fail-device", nargs="+", default=[], metavar="DEVICE[:WHEN]",
+                   help="a parachute or streamer that did not open: its name or number. Add "
+                        ":apogee, a time such as :12s or a height such as :300m if it opened "
+                        "then instead, :drag=0.4 if it opened damaged, or :unknown")
+    g.add_argument("--fail-charge", nargs="*", metavar="STAGE",
+                   help="an ejection charge that did not fire (name the stage if more than one "
+                        "has a charge)")
+    g.add_argument("--fail-separation", nargs="+", default=[], metavar="STAGE",
+                   help="a stage or booster set that did not separate: its name or number")
+    g.add_argument("--cord-broke", nargs="?", const="", metavar="WHEN",
+                   help="the shock cord broke: as the first parachute pulled on it, or at "
+                        "apogee, or at a time such as 12s")
+    g.add_argument("--search-runs", type=int, metavar="N",
+                   help="runs for each failure case of a search or search pack (default 400, "
+                        "fewer for designs with several stages)")
 
     g = p.add_argument_group("rocket overrides and criteria")
     g.add_argument("--dry-mass", type=float, metavar="G", help="mass without any motors, grams")
@@ -203,7 +234,7 @@ def multilayer_weather(args, rocket):
                       source)
 
 
-def advanced_weather(args, rocket, settings, folder, warnings):
+def advanced_weather(args, rocket, settings, folder, warnings, say=None):
     """Read or download the advanced weather into the settings."""
     saved = rocket.conditions
     source = args.weather_source
@@ -238,8 +269,8 @@ def advanced_weather(args, rocket, settings, folder, warnings):
             when = sounding_time(when if args.launch_date else now, now)
         request["time"] = f"{when:%Y-%m-%d %H}:00"
     request = Request(**request)
-    weather, elevation = obtain(request, folder, warnings, refresh=args.weather_refresh,
-                                say=lambda text: print(f"  {text}", flush=True))
+    say = say or (lambda text: print(f"  {text}", flush=True))
+    weather, elevation = obtain(request, folder, warnings, refresh=args.weather_refresh, say=say)
     settings.weather = weather
     if elevation is None:
         return
@@ -287,9 +318,29 @@ def make_settings(args, rocket):
     return settings
 
 
+def flight_settings(args, rocket, vehicle, folder, say=None):
+    """The settings of a run as it is flown: the rail's guided travel and any downloaded weather
+    (saved into folder) worked in. Raises ValueError or OSError if it cannot be set up."""
+    settings = make_settings(args, rocket)
+    if settings.rail_travel is None:
+        settings.rail_travel = vehicle.guided_travel(settings.rail_length)
+        if settings.rail_travel <= 0:
+            raise ValueError("the aft launch lug sits above the top of the rail; "
+                             "check --rail-length or set --rail-travel")
+    if weather_model(args, rocket) == "advanced":
+        advanced_weather(args, rocket, settings, folder, vehicle.warnings, say)
+    return settings
+
+
 def validate(parser, args):
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.search_runs is not None and args.search_runs < 20:
+        parser.error("--search-runs must be at least 20")
+    if args.search_pack and wants_search(args):
+        parser.error("--search-pack covers every failure; give it or a failure, not both")
+    if args.study_too and not args.search_pack:
+        parser.error("--study-too goes with --search-pack")
     if args.seed < 0:
         parser.error("--seed must not be negative")
     if not 0 <= args.fail_prob <= 100:
@@ -338,6 +389,132 @@ def validate(parser, args):
             parse_levels(args.wind_levels)
         except (WeatherError, OSError) as exc:
             parser.error(f"--wind-levels: {exc}")
+
+
+def wants_search(args):
+    """Whether the options describe one failure to be searched for."""
+    return bool(args.search or args.fail_device or args.fail_separation
+                or args.fail_charge is not None or args.cord_broke is not None)
+
+
+def _named(what, text, names):
+    """The number, from 0, of the one meant by text: its number from 1, or its name or a part
+    of it that only it has."""
+    text = text.strip()
+    if text.isdigit() and 1 <= int(text) <= len(names):
+        return int(text) - 1
+    for test in (lambda name: name.lower() == text.lower(),
+                 lambda name: text.lower() in name.lower()):
+        found = [i for i, name in enumerate(names) if test(name)]
+        if text and len(found) == 1:
+            return found[0]
+    listed = ", ".join(f"{i + 1} '{name}'" for i, name in enumerate(names)) or "none"
+    raise ValueError(f"there is no one {what} '{text}'; there {'are' if len(names) > 1 else 'is'} "
+                     f"{listed}")
+
+
+def _mark(text):
+    """The mark for what follows the colon of --fail-device or comes after --cord-broke."""
+    text = text.strip().lower()
+    if text in ("", "never"):
+        return ohduck.Mark(ohduck.FAILED)
+    if text == "unknown":
+        return ohduck.Mark(ohduck.UNKNOWN)
+    if text == "apogee":
+        return ohduck.Mark(ohduck.MOVED, at_apogee=True)
+    found = re.fullmatch(r"(drag=)?([0-9]*\.?[0-9]+)\s*(s|m|%)?", text)
+    if found:
+        value, unit = float(found[2]), found[3]
+        if found[1] or unit == "%":
+            share = value / 100 if unit == "%" else value
+            if 0 < share <= 1 and unit in (None, "%"):
+                return ohduck.Mark(ohduck.DAMAGED, drag=share)
+        elif unit == "s":
+            return ohduck.Mark(ohduck.MOVED, time=value)
+        elif unit == "m":
+            return ohduck.Mark(ohduck.MOVED, altitude=value)
+    raise ValueError(f"'{text}' is not apogee, a time such as 12s, a height such as 300m, "
+                     "drag=0.4 or unknown")
+
+
+def failure_case(vehicle, args):
+    """The failure the options describe, as an OhDuck case."""
+    marks, said = {}, []
+    devices = [d.name for d in vehicle.rocket.recovery]
+    stages = [ohduck.stage_label(vehicle, k) for k in range(vehicle.n_stages)]
+    for text in args.fail_device:
+        name, _, when = text.partition(":")
+        j = _named("recovery device", name, devices)
+        mark = marks[f"deploy:{j}"] = _mark(when)
+        said.append(f"{devices[j]} " + {
+            ohduck.FAILED: "did not open", ohduck.UNKNOWN: "may not have opened",
+            ohduck.DAMAGED: f"opened with {100 * mark.drag:.0f} % of its drag",
+        }.get(mark.state, f"opened at {'apogee' if mark.at_apogee else when}"))
+    if args.fail_charge is not None:
+        charged = [s for s in range(vehicle.n_stages)
+                   if np.isfinite(rated_ejection_delays(vehicle)[vehicle.motor_stage == s]).any()]
+        if not charged:
+            raise ValueError("no motor of this configuration has an ejection charge")
+        if not args.fail_charge and len(charged) > 1:
+            raise ValueError("say whose charge with --fail-charge: "
+                             + ", ".join(f"{s + 1} '{stages[s]}'" for s in charged))
+        for k in ([_named("stage", t, stages) for t in args.fail_charge] or charged):
+            marks[f"charge:{k}"] = ohduck.Mark(ohduck.FAILED)
+            said.append(f"{stages[k]}: ejection charge did not fire" if len(stages) > 1
+                        else "ejection charge did not fire")
+    for text in args.fail_separation:
+        k = _named("stage", text, stages)
+        if k == 0:
+            raise ValueError("the top stage does not separate from anything")
+        marks[f"separation:{k}"] = ohduck.Mark(ohduck.FAILED)
+        said.append(f"{stages[k]} did not separate")
+    for number in args.fail_motor:
+        marks[f"ignition:{number}"] = ohduck.Mark(ohduck.FAILED)
+        said.append(f"motor {number} did not light")
+    if args.cord_broke is not None:
+        mark = _mark(args.cord_broke)
+        if mark.state not in (ohduck.FAILED, ohduck.MOVED) or mark.altitude is not None:
+            raise ValueError("--cord-broke takes apogee or a time such as 12s")
+        marks["cord"] = mark
+        said.append("the shock cord broke")
+    name = "; ".join(said) or "as planned"
+    return ohduck.Case("search", name[0].upper() + name[1:], marks)
+
+
+def ohduck_maps(args, vehicle, settings, folder, name, source, case, progress):
+    """The search pack, or with a case the search for that one failure."""
+    from . import offlinepage, searchpack
+
+    def say(text):
+        print(f"\n  {text}", flush=True)
+
+    when = f"{args.launch_date} UTC" if args.launch_date else ""
+    try:
+        if case is None:
+            out = os.path.join(folder, "search_pack")
+            page = searchpack.build(vehicle, settings, out, name, args.search_runs, when, source,
+                                    say, progress)
+            print(f"\n  Search pack: {os.path.abspath(page)}")
+        else:
+            out = os.path.join(folder, "search")
+            page, found = searchpack.search(vehicle, settings, case, out, name, args.search_runs,
+                                            when, say=say, progress=progress)
+            print(f"\n  {case.name}")
+            for spot in found["spots"]:
+                words = offlinepage.position(searchpack.site_of(settings), *spot.mode)
+                where = "  ".join(filter(None, (words["ref"], words["latlon"])))
+                print(f"   {spot.name}: most likely {words['away']}  {where}")
+                if spot.squares:
+                    print("     search first: "
+                          + ", ".join(q.reference for q in spot.squares[:5]))
+            if found["note"]:
+                print(f"   {found['note']}")
+            print(f"\n  Search map: {os.path.abspath(page)}")
+    except (ValueError, OSError) as exc:
+        sys.exit(f"Error: {exc}")
+    if args.open:
+        webbrowser.open(pathlib.Path(os.path.abspath(page)).as_uri())
+    return 0
 
 
 def recovery_warnings(rocket, study):
@@ -472,25 +649,24 @@ def main(argv=None):
 
     stem = pathlib.Path(args.design).stem
     folder = args.out or os.path.join("results", stem)
+    case = None
+    if wants_search(args):
+        try:
+            case = failure_case(vehicle, args)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.search_pack and args.weather == "auto" and args.launch_date:
+        # a pack for a set time takes the forecast ensemble for it, unless told otherwise
+        args.weather, args.weather_source = "advanced", args.weather_source or "ensemble"
     model = weather_model(args, rocket)
-    try:
-        settings = make_settings(args, rocket)
-    except (ValueError, OSError) as exc:
-        sys.exit(f"Error: {exc}")
     summary = vehicle.static_summary()["liftoff"]
     if summary["margin"] < 1:
         vehicle.warnings.append(f"static margin at liftoff is only {summary['margin']:.2f} calibres")
         print(f"  Note: {vehicle.warnings[-1]}")
-    if settings.rail_travel is None:
-        settings.rail_travel = vehicle.guided_travel(settings.rail_length)
-        if settings.rail_travel <= 0:
-            sys.exit("Error: the aft launch lug sits above the top of the rail; "
-                     "check --rail-length or set --rail-travel")
-    if model == "advanced":
-        try:
-            advanced_weather(args, rocket, settings, folder, vehicle.warnings)
-        except (ValueError, OSError) as exc:
-            sys.exit(f"Error: {exc}")
+    try:
+        settings = flight_settings(args, rocket, vehicle, folder)
+    except (ValueError, OSError) as exc:
+        sys.exit(f"Error: {exc}")
     if model != "basic":
         print(f"  Weather: {describe(settings)}")
         unused = [name for name, given in (("--wind", args.wind is not None),
@@ -513,6 +689,9 @@ def main(argv=None):
     def progress(done, total):
         print(f"{chr(13) if terminal else ''}  Simulating: {done}/{total} runs",
               end="" if terminal else "\n", flush=True)
+
+    if case is not None or (args.search_pack and not args.study_too):
+        return ohduck_maps(args, vehicle, settings, folder, stem, source, case, progress)
 
     def stage(label):
         print(f"\n  Extra study: {label}", flush=True)
@@ -553,4 +732,6 @@ def main(argv=None):
     print(f"  Per-run data: {os.path.abspath(os.path.join(folder, 'runs.csv'))}")
     if args.open:
         webbrowser.open(pathlib.Path(os.path.abspath(report)).as_uri())
+    if args.search_pack:
+        return ohduck_maps(args, vehicle, settings, folder, stem, source, None, progress)
     return 0

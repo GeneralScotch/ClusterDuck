@@ -4,7 +4,8 @@ ClusterDuck where that covers the flight. Where the club picture was taken from 
 in Esri's Wayback archive (today's had cloud over the field), the rest comes from that release
 too. Fetched when an animation is made and saved beside the report.
 
-The landscape is only to look at: the simulation lands everything at the pad's height.
+The animation's landscape is only to look at: its flight lands at the pad's height. A recovery
+search (ohduck.py) does fly down to the real ground, with the heights from fetch_heights().
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ class Terrain:
     wide_half: float = 0.0        # the country around, coarser, if it could be had
     wide: np.ndarray | None = None          # (WIDE_CELLS + 1)² m above the pad
     wide_picture: np.ndarray | None = None
+    pad_height: float = float("nan")  # m above sea level, from fetch_heights(); not saved
 
     def height(self, east, north):
         """Height of the ground above the pad, m; beyond what there is, that of its edge."""
@@ -233,6 +235,17 @@ def _club_picture(centre, half):
     cut = Image.fromarray(pixels[..., :3]).resize((2048, 2048), Image.Resampling.BILINEAR,
                                                   box=area)
     return np.asarray(cut), saved.credit
+
+
+def fetch_heights(site, half, get=_download):
+    """Only the heights round a site, reaching half metres each way, for flights that are to come
+    down on the real ground. get(url) gives the bytes at an address. Raises ValueError if they
+    cannot be had."""
+    cells = CELLS * (2 if half > 4000 else 1)
+    ground = _heights(site, half, cells, 8, get)
+    pad = ground[cells // 2, cells // 2]
+    return Terrain(half, np.asarray(ground - pad, np.float32), None, credit=ELEVATION_CREDIT,
+                   pad_height=float(pad))
 
 
 def fetch(site, half, get=_download, say=None):

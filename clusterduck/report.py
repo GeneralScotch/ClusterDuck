@@ -1133,7 +1133,12 @@ def draw_time_chart(name, data, layers=Layers()):
 def unacceptable(study):
     """Runs that exceed the angle-of-attack limit or do not reach a normal apogee."""
     aoa = np.nan_to_num(study.metrics["max_aoa_boost"], nan=0.0)
-    return (aoa > study.settings.aoa_limit) | (study.metrics["status"] != 1)
+    return (aoa > study.settings.aoa_limit) | failed_flights(study.metrics)
+
+
+def failed_flights(metrics):
+    """Runs that did not reach a normal apogee, or tumbled on the way up."""
+    return (metrics["status"] != 1) | (metrics["tumbled"] > 0)
 
 
 def single_motor_check(vehicle):
@@ -1183,9 +1188,10 @@ def headline(vehicle, study):
          f"nominal {m['burnout_tilt'][0]:.1f} deg"),
         ("Apogee, median", f"{pct('apogee', 50):.0f} m",
          f"5th-95th {pct('apogee', 5):.0f}-{pct('apogee', 95):.0f} m, nominal {m['apogee'][0]:.0f} m"),
-        ("Failed flights", f"{100 * np.mean(status != 1):.1f} %",
+        ("Failed flights", f"{100 * np.mean(failed_flights(m)[mc]):.1f} %",
          f"{np.sum(status == 4)} stayed on rail, {np.sum(status == 2)} arced over under thrust, "
-         f"{np.sum(status == 3)} hit ground, {np.sum(status == 0)} timed out"),
+         f"{np.sum(status == 3)} hit ground, {np.sum(status == 0)} timed out, "
+         f"{np.sum(m['tumbled'][mc] > 0)} tumbled"),
     ]
     if s.descent:
         rows += recovery_headline(vehicle, study, pct)
@@ -1714,7 +1720,8 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None, sour
         row = [i, f"{np.nan_to_num(m['ignition_spread'][i]) * 1000:.0f}", ", ".join(failed) or "-",
                f"{m['max_aoa_boost'][i]:.1f}", f"{m['exit_speed'][i]:.1f}",
                f"{m['min_margin'][i]:.2f}", f"{m['burnout_tilt'][i]:.1f}",
-               f"{m['apogee'][i]:.0f}", STATUS[int(m["status"][i])]]
+               f"{m['apogee'][i]:.0f}",
+               STATUS[int(m["status"][i])] + (", tumbled" if m["tumbled"][i] > 0 else "")]
         if s.descent:
             row[-1:-1] = [_number(m["eject_vz"][i], "+.1f"),
                           _number(m["max_deploy_speed"][i], ".1f"),

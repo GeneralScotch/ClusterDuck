@@ -19,9 +19,9 @@ The weather decides how far the rocket drifts and how its flight bends in the wi
 - **Weather from an earlier run:** the `weather.json` a previous run left in its results folder.
 - **Standard atmosphere:** no wind at all.
 
-## Choosing the site and time
+## The site and time
 
-Pick a UK club field from the list, or type a latitude and longitude. Some of the listed points are a postcode or village near the field rather than on it. The date and time are in **UTC**. Click the date to pick a day from the calendar: ‹ and › change the month, « and » the year, and the keys work too (arrows, Page Up and Page Down, Shift for a year, Home for today, Enter to pick). Days the chosen source has no weather for are struck through, and the foot of the calendar warns when you go too far back or ahead. *Now* empties the date, so the run uses the time it starts. A design still at OpenRocket's default site in Florida is refused until you give a real site.
+The site is not set here: pick it with *Launch site* under Essentials on the [Simulate tab](help:simulate), where it applies to every weather model. This window shows it, and forecasts and the nearest balloon station are found for it. The date and time are in **UTC**. Click the date to pick a day from the calendar: ‹ and › change the month, « and » the year, and the keys work too (arrows, Page Up and Page Down, Shift for a year, Home for today, Enter to pick). Days the chosen source has no weather for are struck through, and the foot of the calendar warns when you go too far back or ahead. *Now* empties the date, so the run uses the time it starts. A design still at OpenRocket's default site in Florida is refused until you give a real site.
 
 ## What is sent over the internet
 

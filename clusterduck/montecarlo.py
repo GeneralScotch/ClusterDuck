@@ -45,6 +45,7 @@ class Settings:
     steady_weather: bool = False  # no gusts, and every run flies the first ensemble member
     altitude: float = 0.0
     site: tuple | None = None  # (latitude, longitude) of the pad, for the landing map
+    ground: object = None  # terrain with height(east, north) to land on; None: flat at the pad
     rail_length: float = 1.0
     rail_travel: float | None = None  # guided distance; None = rail length less the lug position
     rail_angle: float = 0.0
@@ -57,6 +58,7 @@ class Settings:
     max_time: float = 120.0  # s, limit of a study that stops at apogee
     # recovery and descent
     descent: bool = False  # fly on past apogee, deploy the recovery devices and land
+    keep_flying: bool = False  # fly on past a deployment under thrust, where OpenRocket stops
     descent_max_time: float = 1200.0  # s, limit of a study that lands (OpenRocket's default)
     dt_descent: float = 0.1  # s, longest step once every run is under a canopy
     track_dt: float = 0.5  # s, how often the whole flight is recorded
@@ -91,6 +93,8 @@ class Inputs:
     separation: np.ndarray = None  # (runs, stages) s a stage leaves the one above; NaN = never,
     # or when it is found in flight (apogee, altitude); stage 0 has none
     chained: np.ndarray = None  # (motors,) lit by an event of another stage, not by the pad
+    pins: object = None  # flight.Pins: failures fixed run by run
+    start: object = None  # flight.Start: flights taken up part way
 
 
 @dataclass
@@ -111,7 +115,8 @@ def _jitter(dist, sigma, z, u):
     return sigma * z
 
 
-def resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, jitter, survive, force=()):
+def resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, jitter, survive, force=(),
+                  spare=1):
     """Ignition and separation times of motors and stages that wait for events.
 
     ignition and lit hold the pad motors' values on entry; they are filled in for the others,
@@ -147,7 +152,7 @@ def resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, jitter, survi
                            else np.full(n, np.nan))
             ok = np.isfinite(trigger) & survive[:, j]
             if j + 1 in force:
-                ok[1:] = False  # run 0 is the nominal flight
+                ok[spare:] = False  # run 0 is the nominal flight
             when = trigger + np.maximum(delay[j] + jitter[:, j], 0.0)
             lit[:, j] = ok
             ignition[:, j] = np.where(ok, when, np.nan)
@@ -188,8 +193,10 @@ def nominal_ignition(vehicle):
     return np.nan_to_num(ignition[0]), lit[0].copy()
 
 
-def draw_inputs(vehicle, s):
-    """Random inputs for run 0 (the nominal baseline) plus s.runs Monte Carlo runs."""
+def draw_inputs(vehicle, s, no_charge=None, nominal_fails=False):
+    """Random inputs for run 0 (the nominal baseline) plus s.runs Monte Carlo runs. no_charge,
+    where given, marks as (runs, motors) the ejection charges that do not fire. With
+    nominal_fails the motors of s.force_fail stay unlit in run 0 as well."""
     n, m = s.runs + 1, vehicle.n_motors
     plan = ignition_plan(vehicle)
     kind, delay = plan
@@ -245,10 +252,16 @@ def draw_inputs(vehicle, s):
         if s.separation_sigma > 0:
             separation_jitter[run] = s.separation_sigma * np.random.default_rng(
                 [s.seed, 7, run]).standard_normal(vehicle.n_stages)
+    if nominal_fails:
+        for number in s.force_fail:
+            lit[0, number - 1] = False
     ignition = np.where(lit, ignition, np.nan)
     eject_delay = draw_ejection_delays(vehicle, s, n)
+    if no_charge is not None:  # before the chain: nothing that waits for the charge happens
+        eject_delay[no_charge] = np.nan
     events = resolve_chain(vehicle, plan, ignition, lit, burn, eject_delay, air_jitter,
-                           survive & commanded, tuple(s.force_fail))
+                           survive & commanded, tuple(s.force_fail),
+                           spare=0 if nominal_fails else 1)
     separation = separation_times(vehicle, events, separation_jitter)
     ends = np.where(lit, np.nan_to_num(ignition) + vehicle.burn_time * burn, 0.0)
     samples = int(math.ceil(ends.max() / s.dt_burn)) + 2
@@ -437,6 +450,7 @@ def compute_metrics(study):
         "apogee_time": info.get("apogee_time", info["end_time"]),
         "drift": np.hypot(info["end_east"], info["end_north"]),
         "max_speed": info["max_speed"],
+        "tumbled": info["tumbled"],
         "status": info["status"],
         **(recovery_metrics(study) if s.descent else {}),
         **staging_metrics(study),

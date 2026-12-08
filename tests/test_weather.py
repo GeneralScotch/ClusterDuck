@@ -572,7 +572,44 @@ class Form(unittest.TestCase):
         self.assertEqual((args.weather, args.wind, args.wind_sigma, args.launch_temp),
                          ("multilayer", None, 1.0, 8.0))
         self.assertEqual(wd.parse_levels(args.wind_levels)[1], (200.0, 5.0, 280.0, 1.0))
-        self.assertEqual((args.weather_source, args.lat), (None, None))  # not this model's
+        self.assertIsNone(args.weather_source)  # not this model's
+        self.assertEqual((args.lat, args.lon), (1.0, 2.0))  # the site is every model's
+
+    def test_basic_weather_flies_at_the_chosen_site(self):
+        form = jobs.default_form()
+        form.update(weather="basic", wind="3", lat="55.726611", lon="-4.811583")
+        arguments = jobs.run_arguments("d.ork", [], form, "out")
+        self.assertIn("--lat=55.726611", arguments)
+        args = jobs.parse_options(arguments)
+        self.assertEqual((args.weather, args.lat, args.lon), ("basic", 55.726611, -4.811583))
+        from types import SimpleNamespace
+
+        rocket = SimpleNamespace(conditions={"latitude": 28.61, "longitude": -80.6}, recovery=())
+        self.assertEqual(cli.make_settings(args, rocket).site, (55.726611, -4.811583))
+        form.update(lat="", lon="")
+        args = jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out"))
+        self.assertEqual(cli.make_settings(args, rocket).site, (28.61, -80.6))  # the design's
+        form["lat"] = "55.7"
+        with self.assertRaisesRegex(ValueError, "Latitude"):
+            jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out"))
+
+    def test_site_line(self):
+        ears = {"lat": "52.2534", "lon": "-0.0861"}
+        self.assertEqual(jobs.site_summary(ears, {}), ("52.2534, -0.0861", False))
+        florida = {"latitude": 28.61, "longitude": -80.6}
+        words, warning = jobs.site_summary({"lat": "", "lon": ""}, florida)
+        self.assertTrue(warning)
+        self.assertIn("Florida. Pick a club field", words)
+        self.assertEqual(jobs.site_summary({}, {"latitude": 55.5, "longitude": -5.0}),
+                         ("the design's: 55.5000, -5.0000", False))
+        self.assertFalse(jobs.site_summary({}, {}, loaded=False)[1])
+        self.assertIn("together", jobs.site_summary({"lat": "52"}, {})[0])
+        self.assertIn("not a number", jobs.site_summary({"lat": "north", "lon": "1"}, {})[0])
+        self.assertTrue(jobs.needs_site({"weather": "advanced", "weather_source": "past"}))
+        self.assertTrue(jobs.needs_site({"weather": "advanced", "weather_source": "sounding"}))
+        self.assertFalse(jobs.needs_site({"weather": "advanced", "weather_source": "sounding",
+                                          "station": "03354"}))
+        self.assertFalse(jobs.needs_site({"weather": "basic"}))
 
     def test_advanced_form(self):
         form = jobs.default_form()
@@ -611,8 +648,8 @@ class Form(unittest.TestCase):
                          ["--weather-source=custom", "--weather-file=w.csv"])
         form.update(weather_source="sounding", weather_file="", launch_date="", lat="52", lon="-1",
                     station="")
-        self.assertEqual(jobs.weather_arguments(form),
-                         ["--weather-source=sounding", "--lat=52", "--lon=-1"])
+        self.assertEqual(jobs.weather_arguments(form), ["--weather-source=sounding"])
+        self.assertIn("--lon=-1", jobs.run_arguments("d.ork", [], form, "out"))  # the site's own
         form["station"] = "03354"
         self.assertEqual(jobs.weather_arguments(form),
                          ["--weather-source=sounding", "--station=03354"])
@@ -755,10 +792,12 @@ class Form(unittest.TestCase):
         app = App()
         app.withdraw()
         try:
+            app.simulate.site.set(wd.SITES["ears"][0])
+            app.simulate.pick_site()
             dialog = app.simulate.set_up_weather()
             dialog.vars["weather"].set("advanced")
-            expected = {"forecast": {"date", "site", "lat", "lon", "model", "refresh"},
-                        "sounding": {"date", "site", "lat", "lon", "station", "file", "refresh"},
+            expected = {"forecast": {"date", "site", "model", "refresh"},
+                        "sounding": {"date", "site", "station", "file", "refresh"},
                         "custom": {"file"}, "saved": {"file"}, "standard": set()}
             for source, rows in expected.items():
                 dialog.vars["weather_source"].set(source)
@@ -771,18 +810,17 @@ class Form(unittest.TestCase):
             dialog.vars["weather_source"].set("ensemble")  # which has no UKV
             self.assertEqual(dialog.vars["weather_model"].get(), "")
             self.assertEqual(dialog.model_box.get(), "Automatic: ECMWF")
-            dialog.site.set(wd.SITES["ears"][0])
-            dialog.pick_site()
-            self.assertIn("EARS", dialog.summary.cget("text"))
+            self.assertIn("EARS", dialog.summary.cget("text"))  # the Simulate tab's site
+            self.assertEqual(dialog.site.cget("text"), wd.SITES["ears"][0])
             dialog.date.set("2026-06-14")
             dialog.hour.set("13")
             self.assertEqual(dialog.vars["launch_date"].get(), "2026-06-14 13:00")
-            dialog.vars["lat"].set("north")
+            dialog.hour.set("")
+            dialog.date.set("soon")
             dialog.accept()  # refused, with the mistake marked
             self.assertTrue(dialog.winfo_exists())
-            self.assertIn("not a number", dialog.notes["lat"].cget("text"))
+            self.assertIn("type the date", dialog.notes["launch_date"].cget("text"))
             dialog.use_now()
-            dialog.vars["lat"].set("52")
             dialog.accept()
             self.assertEqual(app.simulate.vars["weather_source"].get(), "ensemble")
             self.assertEqual(app.simulate.vars["launch_date"].get(), "")
@@ -823,6 +861,42 @@ class Form(unittest.TestCase):
             tab.reset()
             self.assertEqual(app.form()["weather"], "auto")
             self.assertFalse(tab.boxes["wind"].instate(["disabled"]))
+        finally:
+            app.destroy()
+
+    @unittest.skipUnless(HAVE_SCREEN, "needs a display")
+    def test_launch_site_is_set_apart_from_the_weather(self):
+        from clusterduck.gui import simulate_tab
+        from clusterduck.gui.app import App
+
+        app = App()
+        app.withdraw()
+        try:
+            tab = app.simulate
+            self.assertEqual(tab.site.get(), simulate_tab.DESIGN_SITE)
+            tab.site.set(wd.SITES["mach"][0])
+            tab.pick_site()
+            self.assertEqual((tab.vars["lat"].get(), tab.vars["lon"].get()),
+                             ("55.436028", "-5.690639"))
+            self.assertEqual(tab.site_note.cget("text"), "55.436028, -5.690639")
+            self.assertEqual(tab.sections["Launch"].badge, "2 changed")
+            tab.vars["weather"].set("basic")
+            self.assertIn("--lat=55.436028", jobs.run_arguments("d.ork", [], app.form(), "out"))
+            tab.vars["lat"].set("55.5")  # no longer the club's point
+            self.assertEqual(tab.site.get(), simulate_tab.TYPED_SITE)
+            tab.vars["lon"].set("")
+            self.assertIn("together", tab.site_note.cget("text"))
+            self.assertEqual(str(tab.site_note.cget("style")), "Warning.TLabel")
+            tab.site.set(simulate_tab.TYPED_SITE)
+            tab.pick_site()
+            self.assertTrue(tab.sections["Launch"].opened)
+            tab.site.set(simulate_tab.DESIGN_SITE)
+            tab.pick_site()
+            self.assertEqual((tab.vars["lat"].get(), tab.vars["lon"].get()), ("", ""))
+            app.design.import_design(jobs.EXAMPLE)  # which holds no launch site
+            self.assertIn("holds no launch site", tab.site_note.cget("text"))
+            self.assertEqual(str(tab.site_note.cget("style")), "Warning.TLabel")
+            self.assertEqual(tab.hints["lat"].cget("text"), "blank: none")
         finally:
             app.destroy()
 

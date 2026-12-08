@@ -26,7 +26,7 @@ margin at liftoff (flagged below 1 calibre), and has a *Run simulation* button.
 The *File* menu opens designs, including recent ones. *Dark mode* (the box in the
 strip, or the *View* menu) switches to dark greys and is remembered; charts and
 the rocket drawing stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run,
-Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 4
+Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 5
 for the tabs, F1 for help.
 
 The *File* menu also saves your work, in the `simulations` folder by default:
@@ -39,9 +39,10 @@ The *File* menu also saves your work, in the `simulations` folder by default:
   `simulations/opened/` and opens the design from there, so a simulation file can
   be moved to another computer.
 
-The window has four tabs: **Design** (open a `.ork` file and check its mass, balance
+The window has five tabs: **Design** (open a `.ork` file and check its mass, balance
 and thrust curves), **Simulate** (the settings and the *Run simulation* button),
-**Reports** (every report under `results`) and **View** (a 3D replay of a report).
+**Reports** (every report under `results`), **View** (a 3D replay of a report) and
+**OhDuck!** (where to look for a lost rocket: see [OhDuck](#ohduck-finding-a-lost-rocket)).
 
 **Help is built in.** Press **F1** for the page about the tab you are on, or open
 the *Help* menu: getting started, every setting, the weather models, how to read the
@@ -63,7 +64,7 @@ With a launch site, the ground round it is drawn in 3D: heights from the
 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on Amazon's public
 data and pictures from Esri World Imagery, downloaded when the animation is made.
 Asking for them tells those services roughly where the site is. The ground is only
-to look at: the simulation lands everything at the pad's height.
+to look at: a study lands everything at the pad's height.
 
 The 3D picture uses OpenGL as Windows provides it, so it needs Windows; nothing
 extra is installed. The data can be made anywhere:
@@ -208,8 +209,11 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 * The site is `--lat` and `--lon`, else the design's. `--site` picks a UK club
   field instead: `ears` (Elsworth), `mrc` (Twycross), `sara` (Fairlie Moor),
   `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
-  (Heckington) or `mach` (Machrihanish); the Weather window lists the same sites. Some of these points
-  are a postcode or village, so near the field but not on it. A design still at
+  (Heckington) or `mach` (Machrihanish); *Launch site* on the Simulate tab lists the same sites. Some of these points
+  are a postcode or village, so near the field but not on it. The site is not
+  part of the weather: it applies to every model, placing the landing map, the 3D
+  ground and OhDuck's maps, so `--weather basic --site sara` flies a single wind at
+  Fairlie Moor. A design still at
   OpenRocket's default site, in Florida, is refused until you give one. If
   neither you nor the design gives a launch altitude, the weather model's ground
   height is used.
@@ -243,6 +247,7 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--weather` | weather model (see [Weather](#weather)) | auto |
 | `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | speed from the .ork, else 2 m/s; from the west |
 | `--rail-length`, `--rail-angle` | launch rail | from the .ork, else 1 m vertical |
+| `--lat`, `--lon` or `--site` | launch site, with any weather model | the .ork's site |
 | `--rail-travel M` | distance the rocket is actually held | rail length less the height of the aft lug above the tail |
 | `--dry-mass G`, `--dry-cg MM` | use measured mass and CG (without motors) | estimated |
 | `--config`, `--motor C6` | pick a motor configuration, or fill every mount | file default |
@@ -258,6 +263,10 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 Advanced weather adds `weather.json`, and an ensemble a `weather_member` column.
 `replay.npz` holds what is needed to fly a run again for the [animation](#view),
 which adds `animation.npz` and, with a launch site, `terrain.npz`.
+
+A run counts as a failed flight when it does not reach a normal apogee, or tumbles
+on the way up (past 60 degrees of angle of attack while faster than 20 m/s).
+`runs.csv` marks those in its `tumbled` column.
 
 * **Centre of thrust:** its path across the motor face, snapshots at fixed
   instants, its distance from the centre of gravity, the resulting moment and
@@ -315,8 +324,11 @@ The descent copies OpenRocket's model, read from its source:
   event is a downward crossing of that height above the pad.
 * Once a device is out, the rocket is a point mass: drag is the sum of each
   deployed device's drag coefficient times its area, against the airspeed, and
-  the attitude is no longer flown. Until then it flies six degrees of freedom,
-  coasting nose-over after apogee if nothing has deployed.
+  the attitude is no longer flown. Until then it flies six degrees of freedom.
+* With nothing open (unlike OpenRocket), a rocket that cannot fly nose first
+  tumbles down from apogee, or from burnout if it tumbled on the way up. Any
+  other, with still nothing open 4 s after apogee, is taken to fall nose first
+  with its own drag.
 * An automatic drag coefficient is 0.8 for a parachute, and for a streamer
   OpenRocket's formula from its length and material.
 * A deployment while any motor is still producing thrust stops the run, as it
@@ -456,11 +468,61 @@ agree with OpenRocket's to 0.1 %. The pods' normal force slope is 11 % below
 OpenRocket's, for a reason not yet found. Neither example has been compared with a
 real flight.
 
+## OhDuck: finding a lost rocket
+
+When recovery ducks up, the **OhDuck!** tab maps where each part most likely
+is and which squares to search first. It helps you look for a rocket. It does
+not predict failures or say whether a flight is safe. F1 on the tab has the full
+guide.
+
+**Before the launch**, while you still have a network, make a search pack: pick
+the site and launch time on the tab and press *Prepare for launch day*, tick
+*Make a search pack too* on the Simulate tab, or run
+
+```powershell
+python -m clusterduck myrocket.ork --search-pack --site sara --launch-date "2026-12-09 13:00"
+```
+
+It flies the forecast ensemble for that time through every way the design's
+recovery could fail (each charge, parachute and separation, a main opening at
+apogee, a broken shock cord, nothing opening) and writes `search_pack/` in the
+output folder:
+
+| File | What it is |
+| --- | --- |
+| `search_map.html` | The maps, needing no network: copy it to a phone before you go |
+| `search_areas.kml`, `search_points.gpx` | The same for a mapping app or GPS |
+| `pack.npz` | What *Open search pack…* on the tab reads |
+
+**On the day**, open the pack (or search for the loaded design), mark on the
+event timeline what failed, and add what was seen: a last GPS fix, times and
+rates from an altimeter, where it was lost from sight, the wind, a part already
+found or another rocket's landing. Runs that match count for more. The maps show
+the 50, 80 and 95 % areas, grid references (OS or Irish Grid) and the squares to
+search first, and *Save incident record* keeps it all in a dated folder.
+
+One failure can also be flown from the command line:
+
+```powershell
+python -m clusterduck myrocket.ork --search --fail-device main:apogee --site sara --weather advanced --launch-date "2026-12-09 13:00"
+```
+
+`--fail-charge`, `--fail-separation`, `--fail-motor` and `--cord-broke` describe
+the others, and `--search-runs` sets how many runs each case flies.
+
+These flights come down onto the terrain, from the same public heights as the 3D
+view, and the maps are drawn from them and OpenStreetMap. Nothing here has been
+checked against a real recovery. The wind is one column of air over the whole
+field, and trees, buildings and water are not modelled.
+
 ## How it works
 
 * Rigid-body six degrees of freedom, RK4, 2 ms steps while motors burn.
 * Every motor is its own force at its own nozzle. The centre of gravity moves,
   including sideways, as the motors use propellant unequally.
+* The nose cone's and transitions' own normal force fades past 40 degrees of
+  angle of attack and is gone from 90 degrees, where the flow reaches them from
+  behind.
 * Barrowman normal forces with body lift at high angle of attack, aerodynamic
   and jet damping, fin stall, component drag estimate, and the chosen weather's
   wind, temperature and pressure. Skin friction uses the surface finish of each

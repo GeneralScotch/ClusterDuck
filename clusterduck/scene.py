@@ -448,12 +448,14 @@ class Playback:
         n, state, since = self.span(body, time)
         entry = self.entry[body][n]
         i, j, f = self._at(time)
-        if body == 0 and state in (RAIL, FLYING, ENDED):
+        if body == 0 and state in (RAIL, FLYING, NOSE_FIRST, ENDED):
             first, second = np.asarray(self.a.quat[i], float), np.asarray(self.a.quat[j], float)
             if first @ second < 0:
                 second = -second
-            return rotation(first + (second - first) * f)
-        if state in (FLYING, NOSE_FIRST):  # a stage that has left, pointing along its axis
+            if (self.a.state[i] == NOSE_FIRST) != (self.a.state[j] == NOSE_FIRST):
+                second = first  # not half way between the attitude flown and the one assumed
+            target = rotation(first + (second - first) * f)
+        elif state in (FLYING, NOSE_FIRST):  # a stage that has left, pointing along its axis
             axis = self._value(self.a.drop_axis[body - 1], i, j, f)
             target = align(rotation(self.a.drop_quat[body - 1]), axis)
         elif state == TUMBLING:
@@ -527,7 +529,7 @@ class Playback:
             velocity, mach = np.zeros(3), None
         if pose.state == RAIL:
             phase = "On the rail"
-        elif pose.state == FLYING:
+        elif pose.state == FLYING or (pose.state == NOSE_FIRST and body == 0):
             phase = ("Powered flight" if pose.thrust else
                      "Coasting" if velocity[2] >= 0 else "Falling")
         elif pose.state == CANOPY:

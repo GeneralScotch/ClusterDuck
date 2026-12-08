@@ -363,6 +363,20 @@ class ScrollFrame(ttk.Frame):
             self.bar.grid_remove()
             self.canvas.yview_moveto(0)
 
+    def see(self, widget):
+        """Scroll so that a widget in the body is in view."""
+        self.update_idletasks()
+        if not self.scrollable:
+            return
+        top = widget.winfo_rooty() - self.body.winfo_rooty()
+        bottom = top + widget.winfo_height()
+        shown, total = self.canvas.winfo_height(), self.body.winfo_reqheight()
+        first = self.canvas.canvasy(0)
+        if top < first:
+            self.canvas.yview_moveto(top / total)
+        elif bottom > first + shown:
+            self.canvas.yview_moveto(min(bottom + px(self, 12) - shown, total - shown) / total)
+
     def _wheel(self, event):
         if str(event.widget).startswith(str(self.canvas)) and self.scrollable:
             self.canvas.yview_scroll(-event.delta // 40, "units")

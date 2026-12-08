@@ -124,7 +124,7 @@ class Replay:
             curves.append({name: getattr(curve, name) for name in _CURVE})
             arrays[f"curve{i}.t"], arrays[f"curve{i}.f"] = curve.t, curve.f
         settings = {f.name: getattr(self.settings, f.name) for f in fields(Settings)
-                    if f.name != "weather"}
+                    if f.name not in ("weather", "ground")}
         source = {f.name: getattr(self.source, f.name) for f in fields(Source)
                   if f.name != "design"}
         weather = _pack_weather(self.settings.weather, arrays)

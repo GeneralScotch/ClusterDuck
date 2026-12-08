@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, fields, replace
 import numpy as np
 
 from .flight import BELOW_EJECTION, NEVER, OWN_BURNOUT, PAD
+from .flight import TUMBLING as BARE_TUMBLING  # the engine's way of falling, not a body's state
 from .montecarlo import batch_of, draw_inputs, make_batch
 from .replay import pick_run
 
@@ -37,11 +38,30 @@ WAVE = 0.25  # s: motors lighting or burning out this close together make one ev
 ABOARD = 0      # a stage that has not left yet
 RAIL = 1        # held by the launch rail
 FLYING = 2      # free flight, its attitude simulated
-NOSE_FIRST = 3  # a stable stage that has left, before its apogee: it points along the airflow
+NOSE_FIRST = 3  # falling or coasting stably with its attitude not flown: along the airflow
 TUMBLING = 4
 CANOPY = 5      # under a parachute or streamer
 LANDED = 6
 ENDED = 7       # the simulation stopped with it on the rail or in the air
+
+
+def _nose_along(quat, direction):
+    """quat (w, x, y, z) turned the shortest way so that the nose points along direction."""
+    length = np.linalg.norm(direction)
+    if length < 1e-6:
+        return quat
+    w, x, y, z = quat
+    nose = np.array([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)])
+    toward = direction / length
+    axis = np.cross(nose, toward)
+    first = 1.0 + float(nose @ toward)
+    if first < 1e-6:  # pointing the opposite way: any axis across the nose will do
+        axis = np.cross(nose, (0.0, 0.0, 1.0) if abs(nose[2]) < 0.9 else (1.0, 0.0, 0.0))
+        first = 0.0
+    turn = np.r_[first, axis]
+    turn /= np.linalg.norm(turn)
+    return np.r_[turn[0] * quat[0] - turn[1:] @ quat[1:],
+                 turn[0] * quat[1:] + quat[0] * turn[1:] + np.cross(turn[1:], quat[1:])]
 
 
 class _Recorder:
@@ -100,7 +120,11 @@ class _Recorder:
             return LANDED if np.isfinite(info["land_time"][row]) else ENDED
         if on_rail[row]:
             return RAIL
-        return CANOPY if batch.falling[row] else FLYING
+        if not batch.falling[row]:
+            return FLYING
+        if batch.open_now[row]:
+            return CANOPY
+        return TUMBLING if batch.fall_mode[row] == BARE_TUMBLING else NOSE_FIRST
 
     def _part_state(self, batch, k):
         if k not in self.parts:
@@ -120,9 +144,11 @@ class _Recorder:
         stack = batch.v.stack(batch.mask[row])
         cg = np.array(stack.mass_properties(fraction[row, stack.motor_index])[1:4], dtype=float)
         quat = y[row, 6:10].copy()
-        turn = batch._rotation(quat[None])[0]
         vel = y[row, 3:6].copy()
         air = vel - batch.weather.wind(t, y[:, 2])[row]
+        if state == NOSE_FIRST:  # a falling rocket's attitude is not flown
+            quat = _nose_along(quat, air)
+        turn = batch._rotation(quat[None])[0]
         mach = np.linalg.norm(air) / batch.weather.atmosphere(y[:, 2])[1][row]
         pos = y[row, 0:3].copy()
         if state == LANDED:
@@ -296,6 +322,14 @@ def _events(vehicle, batch, row, info, parts, frames):
         if np.isfinite(starts) and starts <= end(k):
             add(starts, "tumble", f"{names[k]} starts to tumble", k, stage=k)
 
+    if "split_time" in info and np.isfinite(info["split_time"][row]):
+        add(info["split_time"][row], "split", "The shock cord breaks: the nose cone comes away")
+    tumbles = info["tumble_time"][row]
+    if not np.isfinite(tumbles):  # or it starts when the fall with nothing open does
+        tumbles = next((f["t"] for f in frames if f["state"] == TUMBLING), np.nan)
+    if np.isfinite(tumbles) and tumbles <= end(0):
+        add(tumbles, "tumble", f"{names[0]} starts to tumble", stage=0)
+
     def landing(t, name, rate, east, north, body):
         add(t, "landing", f"{name} at {rate:.1f} m/s, {math.hypot(east, north):.0f} m from the pad",
             body)
@@ -317,9 +351,9 @@ def _events(vehicle, batch, row, info, parts, frames):
     return events
 
 
-def _meta(replay, vehicle, run):
-    """The facts about the rocket and the launch the animation needs."""
-    rocket, s = vehicle.rocket, replay.settings
+def _meta(s, vehicle, run):
+    """The facts about the rocket and the launch the animation needs; s is the settings."""
+    rocket = vehicle.rocket
     stages = [{"name": st.label, "parent": st.parent, "booster": st.booster, "copies": st.copies}
               for st in rocket.stages]
     return {
@@ -460,22 +494,37 @@ def record(replay, choice, progress=None):
     # the way down is what the animation is for, so it is flown even if the study stopped at apogee
     settings = replace(replay.settings, descent=True)
     inputs = draw_inputs(vehicle, settings)
-    ids = batch_of(settings, choice.run)
-    batch = make_batch(vehicle, settings, inputs, ids)
-    row = int(choice.run - ids[0])
     saved = replay.runs
     until = np.hstack([saved[key][choice.run] for key in
                        ("end_time", "land_time", "drop_land_time") if key in saved])
-    recorder = _Recorder(row, float(np.max(until[np.isfinite(until)], initial=0.0)), progress)
-    batch.watch = recorder
-    info = batch.run()[2]
-    events = _events(vehicle, batch, row, info, recorder.parts, recorder.frames)
+    info, row, made = _fly(vehicle, settings, inputs, choice.run,
+                           float(np.max(until[np.isfinite(until)], initial=0.0)), progress)
     warnings = _differences(saved, choice.run, row, info)
     if warnings:
         warnings.insert(0, f"this flight differs from run {choice.run} of the report, which was "
                            "probably made by another version of ClusterDuck: run the study again")
-    return Animation(_meta(replay, vehicle, choice.run), asdict(choice), events, warnings,
-                     **_assemble(recorder, vehicle.n_stages, len(batch.devices)))
+    return Animation(_meta(replay.settings, vehicle, choice.run), asdict(choice), events=made[0],
+                     warnings=warnings, **made[1])
+
+
+def of_run(vehicle, settings, inputs, run, until=0.0, progress=None):
+    """One run of a set of inputs, flown with its batch, as an animation: for a run of a recovery
+    search, which has no report. until is about when it ends, s, to measure progress by."""
+    _, _, made = _fly(vehicle, settings, inputs, run, until, progress)
+    return Animation(_meta(settings, vehicle, run), {"run": int(run)}, events=made[0],
+                     warnings=[], **made[1])
+
+
+def _fly(vehicle, settings, inputs, run, until, progress):
+    """Fly a run with its batch, watching it: (info, its row, (events, the frames as arrays))."""
+    ids = batch_of(settings, run)
+    batch = make_batch(vehicle, settings, inputs, ids)
+    row = int(run - ids[0])
+    recorder = _Recorder(row, until, progress)
+    batch.watch = recorder
+    info = batch.run()[2]
+    events = _events(vehicle, batch, row, info, recorder.parts, recorder.frames)
+    return info, row, (events, _assemble(recorder, vehicle.n_stages, len(batch.devices)))
 
 
 def create(target, progress=None, say=None):

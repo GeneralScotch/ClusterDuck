@@ -16,6 +16,12 @@ This is where you set up the study and run it. The settings most studies change 
 
 *Weather model* picks how the wind and air are described, and **Set up…** opens the Weather window. A line under it says what the next run will fly. Boxes the chosen model ignores are greyed out. See [Weather](help:weather).
 
+## Launch site
+
+*Launch site* picks where the rocket flies from: the design's own site, a UK club field, or *Typed under Launch* for your own *Latitude* and *Longitude* (in the Launch group). It is separate from the weather model, so Basic and Multilayer weather can be flown at a real site too. Picking a club field fills in the two boxes; a line under the list says which site the next run uses. Some of the listed points are a postcode or village near the field rather than on it.
+
+The site places the landing map (over the pad's aerial picture where there is one), the ground on the [View tab](help:animation) and the maps of [OhDuck](help:ohduck), and Advanced weather is fetched for it. A design still at OpenRocket's default site in Florida counts as having no site until you pick one. *Site altitude* stays a box of its own.
+
 ## What the settings do
 
 Hover over a setting for the same text.

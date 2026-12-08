@@ -40,4 +40,6 @@ It changes the charts only. The median is always taken over every run, and the h
 
 ## Reading the results
 
+**Failed flights** are runs that did not reach a normal apogee, or tumbled on the way up (past 60 degrees of angle of attack while still faster than 20 m/s).
+
 Treat the worst run as the point of the study: a design is judged by its bad days, not its average one. A large angle of attack soon after the rocket leaves the rail, or a margin that drops below about 1 calibre, are the warning signs. Remember what [Limits and safety](help:limits) says: these are estimates.

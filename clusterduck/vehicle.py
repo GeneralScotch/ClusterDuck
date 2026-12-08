@@ -208,6 +208,8 @@ class Vehicle:
         self.planform_area = sum(s.planform_area for s in rocket.segments)
         self.planform_x = sum(s.planform_moment for s in rocket.segments) / self.planform_area
         self.cd_override = cd
+        self._own_tumble = None
+        self._unstable = None
         self._drag_setup()
         self.stacks = [self]
         self._curves = curves
@@ -357,6 +359,33 @@ class Vehicle:
         fins = sum(f.area * TUMBLE_FIN_EFFECT[min(max(f.count, 1), 6)]
                    for f in rocket.fins if f.stage in gone)
         return TUMBLE_CD_FIN * fins + TUMBLE_CD_BODY * body
+
+    def own_tumble_cda(self):
+        """tumble_cda of the whole of this vehicle, for a rocket that falls with nothing open."""
+        if self._own_tumble is None:
+            body = sum(s.planform_area for s in self.rocket.segments)
+            fins = sum(f.area * TUMBLE_FIN_EFFECT[min(max(f.count, 1), 6)] for f in self.rocket.fins)
+            self._own_tumble = TUMBLE_CD_FIN * fins + TUMBLE_CD_BODY * body
+        return self._own_tumble
+
+    def unstable_burnt_out(self):
+        """Whether this vehicle, its propellant gone, cannot fly nose first."""
+        if self._unstable is None:
+            self._unstable = self.static_summary()["burnout"]["margin"] < 0
+        return self._unstable
+
+    def nose_part(self):
+        """Mass and tumbling drag area of the nose cone and what is inside it, for a rocket whose
+        shock cord breaks and lets the nose go."""
+        nose = next((s for s in self.rocket.segments if s.chain == 0), None)
+        if nose is None:
+            return 0.05, 0.01
+        end = nose.x + nose.length + 1e-6
+        inside = sum(i.mass for i in self.rocket.mass_items if i.stage == nose.stage and i.x <= end)
+        estimated = self.estimated_struct[0]
+        mass = inside * (self.struct_mass / estimated if estimated > 0 else 1.0)
+        mass = min(max(mass, 0.05), 0.5 * self.struct_mass)
+        return float(mass), float(TUMBLE_CD_BODY * nose.planform_area)
 
     def guided_travel(self, rail_length):
         """Distance the rocket moves while the rail still holds its attitude."""

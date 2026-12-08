@@ -1,5 +1,6 @@
 """The View tab: a 3D replay of the run nearest the median of the report open on the Reports
-tab.  It is made only when asked for, and kept beside the report."""
+tab.  It is made only when asked for, and kept beside the report.  OhDuck can also show a run of
+a recovery search here."""
 
 from __future__ import annotations
 
@@ -51,6 +52,7 @@ class AnimationTab(ttk.Frame):
         self._said = []
         self.report = None    # the report whose animation is loaded
         self._stamp = None    # of the animation file loaded
+        self.external = None  # (vehicle, title, the report open then) of a search's flight
         self.scene = self.bar = self.land = None
         self.view = self.renderer = None
         self.camera = scene.View()
@@ -105,6 +107,9 @@ class AnimationTab(ttk.Frame):
         self.again = ttk.Button(top, text="Make again", command=self.create)
         self.again.grid(row=0, column=4, rowspan=2, padx=(px(self, S), 0))
         attach(helptext.SETTINGS["animation_again"], self.again)
+        self.back = ttk.Button(top, text="Back to the report", command=self.leave_flight)
+        self.back.grid(row=0, column=5, rowspan=2, padx=(px(self, S), 0))
+        self.back.grid_remove()
 
         self.warning = ttk.Label(self, style="Warning.TLabel", padding=px(self, XS))
         self.warning.grid(row=1, column=0, sticky="ew", pady=(0, px(self, S)))
@@ -191,7 +196,9 @@ class AnimationTab(ttk.Frame):
             self.subtitle.configure(text="")
         self.camera_box.configure(state="readonly" if ready else "disabled")
         self.graphics_button.state(["!disabled"] if ready else ["disabled"])
-        self.again.state(["!disabled"] if ready else ["disabled"])
+        self.again.state(["!disabled"] if ready and self.external is None else ["disabled"])
+        if self.external is None:
+            self.back.grid_remove()
 
     def _stamp_of(self, report):
         try:
@@ -204,6 +211,11 @@ class AnimationTab(ttk.Frame):
         if self.job is not None:
             return  # the progress page is up and looks after itself
         report = self.app.reports.report if self.app.reports else None
+        if self.external is not None:
+            if self.scene is not None and self._key(report) == self.external[2]:
+                self._show_viewer()
+                return
+            self._unload()  # another report has been opened since
         if report is None:
             self._unload()
             self._message("No report open",
@@ -241,6 +253,33 @@ class AnimationTab(ttk.Frame):
                       f"{problem}An animation replays the run nearest the median apogee, time to "
                       f"apogee and landing point in 3D. {ground}",
                       "Create animation", self.create)
+
+    # --- a flight from a recovery search ------------------------------------------
+
+    @staticmethod
+    def _key(report):
+        return None if report is None else (report.path, report.data_token)
+
+    def show_flight(self, flight, vehicle, land, title):
+        """Show a flight that is not a report's: the run of a search that fits best."""
+        if self.job is not None:
+            self.cancel()
+            self.job = None
+        self._unload()
+        low = self.graphics["quality"] == "low"
+        made = scene.Scene(flight, vehicle, sides=12 if low else 24)
+        self.scene, self.bar, self.land = made, hud.Bar(made), land
+        self.external = (vehicle, title,
+                         self._key(self.app.reports.report if self.app.reports else None))
+        self.time = made.playback.start
+        self._fill(flight, "OhDuck: the run of the search that best fits what was marked and seen.")
+        self._show_viewer()
+        if self._make_view():
+            self._move(self.time)
+
+    def leave_flight(self):
+        self._unload()
+        self.refresh()
 
     # --- making one --------------------------------------------------------------
 
@@ -321,12 +360,13 @@ class AnimationTab(ttk.Frame):
         if self._make_view():
             self._move(self.time)
 
-    def _fill(self, flight):
+    def _fill(self, flight, said=None):
         """The names, cameras and list of events of a new animation."""
-        run = flight.meta["run"]
-        runs = flight.choice.get("runs")
-        said = f"Run {run}" + (f" of {runs}" if runs else "")
-        said += ": the one nearest the median apogee, time to apogee and landing point."
+        if said is None:
+            run = flight.meta["run"]
+            runs = flight.choice.get("runs")
+            said = f"Run {run}" + (f" of {runs}" if runs else "")
+            said += ": the one nearest the median apogee, time to apogee and landing point."
         if self.land is None:
             said += ("  No map could be downloaded: Make again to retry."
                      if terrain.real_site(flight.meta["site"]) else "  Flat ground: no launch site.")
@@ -354,7 +394,11 @@ class AnimationTab(ttk.Frame):
         self.message.grid_remove()
         self.viewer.grid(row=2, column=0, sticky="nsew")
         flight = self.scene.animation
-        self.title.configure(text=flight.meta["design"])
+        if self.external is not None:
+            self.title.configure(text=self.external[1])
+            self.back.grid()
+        else:
+            self.title.configure(text=flight.meta["design"])
         self.subtitle.configure(text=self._said_about)
         if flight.warnings:
             self.warning.configure(text="\n".join(flight.warnings))
@@ -368,7 +412,7 @@ class AnimationTab(ttk.Frame):
         self.pause()
         self._drop_view()
         self.scene = self.bar = self.land = None
-        self.report = self._stamp = None
+        self.report = self._stamp = self.external = None
 
     # --- the drawing surface ----------------------------------------------------
 
@@ -605,7 +649,9 @@ class AnimationTab(ttk.Frame):
         self.graphics["quality"], self._chosen = quality, True
         self._save_graphics()
         if self.scene is not None:  # smoothing is fixed when a drawing surface is made
-            self.scene = scene.Scene(self.scene.animation, self.report.replay().vehicle(),
+            vehicle = (self.external[0] if self.external is not None
+                       else self.report.replay().vehicle())
+            self.scene = scene.Scene(self.scene.animation, vehicle,
                                      sides=12 if quality == "low" else 24)
             self.bar = hud.Bar(self.scene)
             self._make_view()

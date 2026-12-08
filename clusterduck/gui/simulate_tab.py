@@ -9,15 +9,19 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import helptext
 from ..files import free_folder
+from ..weatherdata import SITES
 from . import jobs, saved
 from .tooltip import attach
 from .weather_dialog import WeatherDialog
 from .widgets import Note, ScrollFrame, Section, px
 
-# the settings most studies change, always in view; the rest fold away by group
-ESSENTIALS = (("runs", "seed", "ignition_sigma"), ("weather", "rail_length", "rail_angle"))
+# the settings most studies change, always in view; the rest fold away by group. "site" is the
+# launch site list, which fills in the latitude and longitude under Launch.
+ESSENTIALS = (("runs", "seed", "ignition_sigma"), ("weather", "site", "rail_length", "rail_angle"))
 COLUMNS = (("Monte Carlo", "Ignition", "Thrust curve", "Wind"),
            ("Launch", "Rocket overrides", "Recovery"))
+DESIGN_SITE = "The design's site"
+TYPED_SITE = "Typed under Launch"
 
 
 class SimulateTab(ttk.Frame):
@@ -53,7 +57,10 @@ class SimulateTab(ttk.Frame):
             side.grid(row=0, column=i, sticky="new", padx=(0 if i == 0 else 16, 0))
             side.columnconfigure(2, weight=1)
             for key in keys:
-                self._field(side, fields[key])
+                if key == "site":
+                    self._site_list(side)
+                else:
+                    self._field(side, fields[key])
 
         ttk.Label(body, text="More settings", style="Heading.TLabel").grid(row=1, column=0,
                                                                           sticky="w", pady=(12, 4))
@@ -109,12 +116,15 @@ class SimulateTab(ttk.Frame):
 
         self.log = Note(self, height=8, monospace=True)
         self.show_log(False)
-        for key in ("weather", "wind") + jobs.WEATHER_KEYS:
+        for key in ("weather", "wind", "lat", "lon") + jobs.WEATHER_KEYS:
             self.vars[key].trace_add("write", lambda *a: self.update_weather())
+        for key in ("lat", "lon"):
+            self.vars[key].trace_add("write", lambda *a: self.update_site())
         for variable in self.vars.values():
             variable.trace_add("write", lambda *a: self.update_badges())
         self.update_hints()
         self.update_weather()
+        self.update_site()
         self.update_badges()
         for key in ("no_saved_calibration", *jobs.OVERRIDES):
             self.vars[key].trace_add("write", lambda *a: self.app.state_changed())
@@ -148,7 +158,8 @@ class SimulateTab(ttk.Frame):
             span = 1 if entry.key == "weather" else 2
             widget.grid(row=row, column=1, columnspan=span, sticky="w", padx=(8, 0), pady=1)
         else:
-            widget = ttk.Entry(frame, textvariable=variable, width=8)
+            width = 10 if entry.key in ("lat", "lon") else 8  # 55.436028 fits
+            widget = ttk.Entry(frame, textvariable=variable, width=width)
             widget.grid(row=row, column=1, sticky="w", padx=(8, 0), pady=1)
         self.vars[entry.key] = variable
         self.boxes[entry.key] = widget
@@ -169,6 +180,23 @@ class SimulateTab(ttk.Frame):
             hint.grid(row=row, column=2, sticky="w", padx=(6, 0))
             self.hints[entry.key] = hint
             variable.trace_add("write", lambda *a: self.update_hints())
+
+    def _site_list(self, frame):
+        """The launch site: the design's, a UK club field, or typed. It only fills in Latitude
+        and Longitude under Launch, which every weather model flies at."""
+        row = frame.grid_size()[1]
+        label = ttk.Label(frame, text="Launch site")
+        label.grid(row=row, column=0, sticky="w", pady=1)
+        self.site = ttk.Combobox(frame, state="readonly", width=30,
+                                 values=[DESIGN_SITE] + [v[0] for v in SITES.values()]
+                                 + [TYPED_SITE])
+        self.site.set(DESIGN_SITE)
+        self.site.grid(row=row, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=1)
+        self.site.bind("<<ComboboxSelected>>", lambda e: self.pick_site())
+        attach(helptext.SETTINGS["site"], label, self.site)
+        self.site_note = ttk.Label(frame, style="Muted.TLabel", justify="left",
+                                   wraplength=px(self, 300))
+        self.site_note.grid(row=row + 1, column=0, columnspan=3, sticky="w", pady=(0, 2))
 
     def _check(self, frame, key, text, **grid):
         variable = tk.BooleanVar(value=self.defaults[key])
@@ -211,7 +239,9 @@ class SimulateTab(ttk.Frame):
         frame = groups["Recovery"]
         self._check(frame, "descent", "Fly the descent under the design's parachutes",
                     row=frame.grid_size()[1], column=0, columnspan=3)
-        self._keys["Recovery"].append("descent")
+        self._check(frame, "search_pack", "Make a search pack too, for OhDuck",
+                    row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Recovery"] += ["descent", "search_pack"]
 
     def _show_failures(self, names):
         if names == self._motor_names and self.failure_box.winfo_children():
@@ -268,6 +298,7 @@ class SimulateTab(ttk.Frame):
             self.status.configure(text="Ready to run" if vehicle else "Import a design first")
         self.update_hints()
         self.update_weather()
+        self.update_site()
 
     def conditions(self):
         """The launch conditions saved in the loaded design."""
@@ -287,6 +318,33 @@ class SimulateTab(ttk.Frame):
         dialog = WeatherDialog(self)
         dialog.grab_set()
         return dialog
+
+    def loaded(self):
+        design = getattr(getattr(self, "app", None), "design", None)
+        return bool(design and design.vehicle is not None)
+
+    def pick_site(self):
+        """Fill in Latitude and Longitude for the site picked from the list."""
+        chosen = next((v for v in SITES.values() if v[0] == self.site.get()), None)
+        if chosen:
+            self.vars["lat"].set(str(chosen[1]))
+            self.vars["lon"].set(str(chosen[2]))
+        elif self.site.get() == DESIGN_SITE:
+            self.vars["lat"].set("")
+            self.vars["lon"].set("")
+        else:  # typed: open the boxes to type in
+            self.sections["Launch"].set_open(True)
+            self.page.see(self.boxes["lon"])
+            self.boxes["lat"].focus_set()
+
+    def update_site(self):
+        """Show in the list the site the two boxes hold, and say under it where that is."""
+        form = self.values()
+        latitude, longitude = form["lat"].strip(), form["lon"].strip()
+        self.site.set(jobs.club_site(latitude, longitude)
+                      or (TYPED_SITE if latitude or longitude else DESIGN_SITE))
+        words, warning = jobs.site_summary(form, self.conditions(), self.loaded())
+        self.site_note.configure(text=words, style="Warning.TLabel" if warning else "Muted.TLabel")
 
     def suggest_folder(self):
         if self._design:
@@ -318,6 +376,10 @@ class SimulateTab(ttk.Frame):
                 pass
             texts["dry_mass"] = f"{vehicle.struct_mass * 1000:.0f}"
             texts["dry_cg"] = f"{vehicle.struct_x * 1000:.0f}"
+        site = jobs.design_site(saved)[0] if vehicle is not None else None
+        for index, key in enumerate(("lat", "lon")):
+            texts[key] = (f"{site[index]:.4f} (design)" if site
+                          else "none" if vehicle is not None else "design's")
         for key, hint in self.hints.items():
             blank = not self.vars[key].get().strip()
             hint.configure(text=f"blank: {texts.get(key, 'auto')}" if blank else "")
@@ -403,6 +465,10 @@ class SimulateTab(ttk.Frame):
         elif text.startswith("Drawing charts"):
             self._busy()
             self.status.configure(text="Drawing charts…")
+        elif text.startswith(("Case ", "The wind fallback", "Map:", "Writing the maps",
+                              "Downloading the terrain")):
+            self._busy()
+            self.status.configure(text=f"Search pack: {text}")
 
     def _poll(self):
         if self.job is None:

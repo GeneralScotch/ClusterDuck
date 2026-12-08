@@ -1,4 +1,4 @@
-"""The main window: Design, Simulate, Reports and View tabs."""
+"""The main window: Design, Simulate, Reports, View and OhDuck tabs."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .animation_tab import AnimationTab
 from .design_tab import DesignTab
 from .header import Header
 from .help_window import HelpWindow
+from .ohduck_tab import OhDuckTab
 from .reports_tab import ReportsTab
 from .safety_dialog import SafetyDialog
 from .simulate_tab import SimulateTab
@@ -58,16 +59,19 @@ class App(tk.Tk):
             self.new_link.bind("<Button-1>", lambda e: self.show_help("start"))
 
         self.design = self.simulate = self.reports = self.animation = self.header = None
+        self.ohduck = None
         self.tabs = ttk.Notebook(self, padding=4)
         self.tabs.pack(fill="both", expand=True)
         self.design = DesignTab(self.tabs, self)
         self.simulate = SimulateTab(self.tabs, self)
         self.reports = ReportsTab(self.tabs, self)
         self.animation = AnimationTab(self.tabs, self)
+        self.ohduck = OhDuckTab(self.tabs, self)
         self.tabs.add(self.design, text="  1  Design  ")
         self.tabs.add(self.simulate, text="  2  Simulate  ")
         self.tabs.add(self.reports, text="  3  Reports  ")
         self.tabs.add(self.animation, text="  4  View  ")
+        self.tabs.add(self.ohduck, text="  5  OhDuck!  ")
         self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.header = Header(self)
         self.header.pack(side="top", fill="x", before=self.tabs)
@@ -111,6 +115,9 @@ class App(tk.Tk):
     def show_animation(self):
         self.tabs.select(self.animation)
 
+    def show_ohduck(self):
+        self.tabs.select(self.ohduck)
+
     def show_report(self, path):
         self.reports.refresh()
         if self.reports.open_report(path):
@@ -124,6 +131,8 @@ class App(tk.Tk):
             self.reports.refresh()
         elif self.tabs.select() == str(self.animation):
             self.animation.refresh()
+        elif self.tabs.select() == str(self.ohduck):
+            self.ohduck.refresh()
 
     def help_topic(self):
         """The help page for what the user is looking at: the open window, else the tab."""
@@ -132,7 +141,8 @@ class App(tk.Tk):
             return "weather"
         tab = self.tabs.select()
         for name, page in (("design", self.design), ("simulate", self.simulate),
-                           ("reports", self.reports), ("animation", self.animation)):
+                           ("reports", self.reports), ("animation", self.animation),
+                           ("ohduck", self.ohduck)):
             if tab == str(page):
                 return helptext.TAB_TOPICS[name]
         return "start"
@@ -211,7 +221,8 @@ class App(tk.Tk):
 
         view = tk.Menu(self, tearoff=False)
         pages = (("Design", self.show_design), ("Simulate", self.show_simulation),
-                 ("Reports", self.show_reports), ("View", self.show_animation))
+                 ("Reports", self.show_reports), ("View", self.show_animation),
+                 ("OhDuck!", self.show_ohduck))
         for number, (label, action) in enumerate(pages, start=1):
             view.add_command(label=label, accelerator=f"Ctrl+{number}",
                              command=self._when_free(action))
@@ -243,6 +254,7 @@ class App(tk.Tk):
                 "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
                 "<Control-Key-1>": self.show_design, "<Control-Key-2>": self.show_simulation,
                 "<Control-Key-3>": self.show_reports, "<Control-Key-4>": self.show_animation,
+                "<Control-Key-5>": self.show_ohduck,
                 "<Control-d>": self.toggle_dark}
         self.bind_all("<F1>", lambda e: self.show_help())
         for key, action in keys.items():
@@ -419,6 +431,10 @@ class App(tk.Tk):
                                        "Stop the running simulation and close?", parent=self):
                 return
             self.simulate.cancel()
+        if self.ohduck.job is not None and not messagebox.askyesno(
+                "Search pack being made", "Stop making the search pack and close?", parent=self):
+            return
+        self.ohduck.close()
         self.animation.cancel()
         self.destroy()
 

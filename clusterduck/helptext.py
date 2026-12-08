@@ -23,6 +23,7 @@ TOPICS = (
     ("weather", "Weather"),
     ("reports", "Reports and charts"),
     ("animation", "The View tab"),
+    ("ohduck", "OhDuck: finding a lost rocket"),
     ("recovery", "Recovery and descent"),
     ("staging", "Staging and boosters"),
     ("curves", "Thrust curves"),
@@ -34,7 +35,7 @@ TOPICS = (
 )
 TITLES = dict(TOPICS)
 TAB_TOPICS = {"design": "design", "simulate": "simulate", "reports": "reports",
-              "animation": "animation"}
+              "animation": "animation", "ohduck": "ohduck"}
 
 # One or two sentences for each setting: what it does and what the blank or usual value means.
 # The Simulate and Weather windows show these as tooltips and the Simulate page lists them.
@@ -124,6 +125,15 @@ SETTINGS = {
     "rail_azimuth": "The compass direction the rail leans towards, when it is tilted.",
     "roll": "How far the rocket is turned about its axis on the rail, in degrees. It "
             "matters when the motors or fins are not symmetric.",
+    "site": "Where the rocket is launched from: the design's own site, a UK club field, or a "
+            "latitude and longitude typed under Launch. It is separate from the weather model, "
+            "so any model can be flown at any site. It places the landing map, the View tab's "
+            "ground and OhDuck's maps, and Advanced weather is fetched for it.",
+    "lat": "The latitude of the launch site in degrees, north positive. Picking a site under "
+           "Essentials fills this in. Blank means the design's, but a design still at "
+           "OpenRocket's default site in Florida has none.",
+    "lon": "The longitude of the launch site in degrees, east positive (west of Greenwich "
+           "is negative).",
     "altitude": "The height of the launch site above sea level, in metres. Blank means the "
                 "design's, or the weather model's ground height.",
     # Weather window
@@ -144,10 +154,6 @@ SETTINGS = {
                      "date and place.",
     "launch_date": "When the rocket will fly, in UTC: click the date to pick a day from the "
                    "calendar, then set the hour. Blank means now.",
-    "lat": "The latitude of the launch site in degrees, north positive. Blank means the "
-           "design's, but a design still at OpenRocket's default site in Florida is refused.",
-    "lon": "The longitude of the launch site in degrees, east positive (west of Greenwich "
-           "is negative).",
     "station": "The balloon sounding station. Blank means the nearest one.",
     "weather_refresh": "Download the weather again even if the results folder already has "
                        "the same request saved.",
@@ -164,6 +170,42 @@ SETTINGS = {
     "animation_graphics": "How good the picture is, and which extras it shows. Low is lightest on "
                           "the computer. Switching something off hides only that thing.",
     "animation_again": "Fly the run again and download the map again, replacing this animation.",
+    # OhDuck tab
+    "search_pack": "After the study, also make a search pack: a map of where every part would "
+                   "come down for every way the recovery could fail, to take to the field on a "
+                   "phone. See OhDuck in the help.",
+    "ohduck_design": "Search for the design on the Design tab, with the Simulate tab's weather "
+                     "and rail and the site and time given here.",
+    "ohduck_open": "Open a search pack made earlier (its pack.npz). Its cases open at once and "
+                   "need no network.",
+    "ohduck_site": "Where the rocket was launched: a club field from the list, a grid reference, "
+                   "or latitude and longitude. Or the Simulate tab's.",
+    "ohduck_time": "When it flew or will fly, in UTC, such as 2026-07-12 13:00. The weather of "
+                   "that time is then used. Blank uses the Simulate tab's weather.",
+    "ohduck_prepare": "Make a search pack before the launch: maps for every way the recovery "
+                      "could fail, saved as a page that works on a phone with no network.",
+    "ohduck_view": "Play the run that best fits what is marked and seen, in 3D on the View tab.",
+    "ohduck_export": "Save what is on screen as a page for a phone with no network, and as KML "
+                     "and GPX.",
+    "ohduck_incident": "Save what was marked, what was seen, the maps and where parts were found "
+                       "in a dated folder.",
+    "ohduck_case": "Pick one of the ways the recovery can fail. Or mark each event on the "
+                   "timeline yourself.",
+    "ohduck_fall": "With nothing open, a rocket either falls nose first, fast, or tumbles, "
+                   "slower. If nobody saw which, the maps hold both.",
+    "ohduck_clock": "If your video or log counts from some other moment, say what it reads at "
+                    "liftoff or at apogee, and give the other times on that clock.",
+    "ohduck_bias": "Parts found here before show how the forecast wind was out. Tick to shift "
+                   "this search's wind the same way.",
+    "ohduck_squares": "Number the squares to search, the likeliest first.",
+    "ohduck_dots": "Show where each run came down.",
+    "ohduck_aerial": "Show the saved aerial photo of this club field under the areas.",
+    "ohduck_drag": "The share of the canopy's usual drag that was left: 100 % is whole.",
+    "ohduck_spread": "How far out the time or height may be. Blank allows 2 s for a time, and "
+                     "for a height 30 m or a fifth of it, whichever is more.",
+    "ohduck_takes": "Which half the parachutes stayed with when the cord broke.",
+    "ohduck_observations": "Add something that was seen or measured. The runs that match it "
+                           "count for more.",
 }
 
 
@@ -196,11 +238,12 @@ def settings_list():
     for entry in jobs.FIELDS:
         groups.setdefault(entry.group, []).append((entry.label, SETTINGS.get(entry.key, "")))
     extras = {"Monte Carlo": ("breakdown", "sweep", "sweep_levels"), "Ignition": ("fail_motor",),
-              "Rocket overrides": ("no_saved_calibration",), "Recovery": ("descent",)}
+              "Rocket overrides": ("no_saved_calibration",),
+              "Recovery": ("descent", "search_pack")}
     labels = {"breakdown": "Compare the sources of scatter", "sweep": "Sweep ignition scatter",
               "sweep_levels": "Sweep levels", "fail_motor": "Motors forced to fail",
               "no_saved_calibration": "Ignore mass and CG saved by OpenRocket",
-              "descent": "Fly the descent"}
+              "descent": "Fly the descent", "search_pack": "Make a search pack too"}
     for group, keys in extras.items():
         groups[group] += [(labels[key], SETTINGS[key]) for key in keys]
     lines = []

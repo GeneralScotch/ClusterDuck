@@ -34,7 +34,7 @@ The **Graphics** menu picks **Low**, **Medium** or **High** quality: higher has 
 
 ## The map
 
-When the study has a launch site (the design's, or the one given in the [Weather window](help:weather)), the ground round it is downloaded as the animation is made: heights from the Terrain Tiles on Amazon's public data and pictures from Esri World Imagery. Asking for them tells those services roughly where the site is. A club pad with a saved picture uses that picture. Where that picture comes from an older, cloud-free Esri release (as at Machrihanish), the ground around it is taken from the same release. Without a site, or with a design still at OpenRocket's default site in Florida, the ground is flat with a grid of 100 m squares.
+When the study has a launch site (the design's, or the one picked as *Launch site* on the [Simulate tab](help:simulate)), the ground round it is downloaded as the animation is made: heights from the Terrain Tiles on Amazon's public data and pictures from Esri World Imagery. Asking for them tells those services roughly where the site is. A club pad with a saved picture uses that picture. Where that picture comes from an older, cloud-free Esri release (as at Machrihanish), the ground around it is taken from the same release. Without a site, or with a design still at OpenRocket's default site in Florida, the ground is flat with a grid of 100 m squares.
 
 ## What is real
 

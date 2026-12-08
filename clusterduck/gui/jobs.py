@@ -71,6 +71,8 @@ FIELDS = (
     Field("Launch", "rail_angle", "Rail angle (deg)"),
     Field("Launch", "rail_azimuth", "Tilted towards (deg)"),
     Field("Launch", "roll", "Rocket roll on rail (deg)"),
+    Field("Launch", "lat", "Latitude"),
+    Field("Launch", "lon", "Longitude (east +)"),
     Field("Launch", "altitude", "Site altitude (m)"),
 )
 LABELS = {f.key: f.label for f in FIELDS}
@@ -83,11 +85,11 @@ SWEEP_LEVELS = "0 10 25 50 100 200"
 # the settings of the weather dialog, by the model that uses them
 WEATHER_SETTINGS = {
     "multilayer": ("wind_levels", "altitude_ref", "launch_temp", "launch_pressure"),
-    "advanced": ("weather_source", "weather_file", "weather_model", "launch_date", "lat", "lon",
-                 "station"),
+    "advanced": ("weather_source", "weather_file", "weather_model", "launch_date", "station"),
 }
 WEATHER_KEYS = tuple(k for keys in WEATHER_SETTINGS.values() for k in keys)
-WEATHER_NUMBERS = ("launch_temp", "launch_pressure", "lat", "lon")
+WEATHER_NUMBERS = ("launch_temp", "launch_pressure")
+# the launch site is a setting of its own (lat and lon, under Launch): every model flies at it
 # the advanced weather sources, and the forecast models each can use ("" = automatic)
 SOURCE_NAMES = {"forecast": "Live forecast", "ensemble": "Forecast ensemble",
                 "past": "Past forecast", "sounding": "Balloon sounding", "custom": "My CSV file",
@@ -106,8 +108,8 @@ UNUSED = {"multilayer": ("wind", "wind_from", "turbulence"), "advanced": ("wind"
 LABELS.update(wind_levels="Wind levels", altitude_ref="Level altitudes",
               launch_temp="Launch temperature", launch_pressure="Launch pressure",
               weather_source="Source", weather_file="File or web address",
-              weather_model="Forecast model", launch_date="Date and time", lat="Latitude",
-              lon="Longitude", station="Sounding station", weather_refresh="Download again")
+              weather_model="Forecast model", launch_date="Date and time",
+              station="Sounding station", weather_refresh="Download again")
 
 
 def _flag(key):
@@ -126,7 +128,8 @@ def default_form():
     form = {f.key: show(getattr(args, f.key)) for f in FIELDS}
     form.update({key: show(getattr(args, key)) for key in WEATHER_KEYS})
     form.update(config="", motor="", no_saved_calibration=False, breakdown=True, descent=True,
-                sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False)
+                sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False,
+                search_pack=False)
     return form
 
 
@@ -206,6 +209,8 @@ def run_arguments(design, motor_paths, form, out):
             if _check_number(level, "Sweep levels") < 0:
                 raise ValueError("Sweep levels must not be negative")
         arguments += ["--sweep", *levels]
+    if form.get("search_pack"):
+        arguments += ["--search-pack", "--study-too"]
     arguments.append(f"--out={out}")
     return arguments
 
@@ -229,13 +234,23 @@ def source_settings(form):
     """The advanced settings that the chosen source takes notice of."""
     source = effective_source(form)
     if source in ("forecast", "ensemble", "past"):
-        return ("weather_source", "weather_model", "launch_date", "lat", "lon")
+        return ("weather_source", "weather_model", "launch_date")
     if source in ("custom", "saved") or source == "sounding" and form.get("weather_file", "").strip():
         return ("weather_source", "weather_file")
     if source == "sounding":
-        site = () if form.get("station", "").strip() else ("lat", "lon")
-        return ("weather_source", "launch_date", "station") + site
+        return ("weather_source", "launch_date", "station")
     return ("weather_source",)
+
+
+def needs_site(form):
+    """Whether the advanced weather of the form is fetched for the launch site: a forecast, or
+    a balloon from the station nearest to it."""
+    if form.get("weather") != "advanced":
+        return False
+    source = effective_source(form)
+    return source in ("forecast", "ensemble", "past") or (
+        source == "sounding" and not form.get("weather_file", "").strip()
+        and not form.get("station", "").strip())
 
 
 def weather_arguments(form):
@@ -469,6 +484,24 @@ def club_site(latitude, longitude):
         return ""
     return next((name for name, lat, lon in SITES.values()
                  if abs(lat - site[0]) < 1e-4 and abs(lon - site[1]) < 1e-4), "")
+
+
+def site_summary(form, conditions, loaded=True):
+    """(words, warning): what the line under the launch site list says. warning is True when the
+    run would have no site, or the boxes are filled in wrongly."""
+    latitude, longitude = form.get("lat", "").strip(), form.get("lon", "").strip()
+    if latitude or longitude:
+        problem = field_problem("lat", form) or field_problem("lon", form)
+        if problem:
+            return f"Latitude and longitude under Launch: {problem}", True
+        return f"{latitude}, {longitude}", False
+    if not loaded:
+        return "the design's site, once a design is loaded", False
+    site, why = design_site(conditions)
+    if site is None:
+        return (f"{why[0].upper()}{why[1:]}. Pick a club field, or type a latitude and longitude "
+                "under Launch."), True
+    return f"the design's: {site[0]:.4f}, {site[1]:.4f}", False
 
 
 def weather_summary(form, conditions, in_window=False):
