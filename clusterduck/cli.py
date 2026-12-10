@@ -28,12 +28,12 @@ except ImportError as exc:
              "    python -m pip install -r requirements.txt")
 
 from .chartdata import TRANSONIC_MACH
-from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, Settings, breakdown,
-                         nominal_ignition, rated_ejection_delays, run_study, sweep)
+from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, PendingStudy, Settings,
+                         nominal_ignition, rated_ejection_delays, start_breakdown, start_sweep)
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
-from . import ohduck, safety
+from . import hardware, ohduck, parallel, safety
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
@@ -41,6 +41,12 @@ from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
 from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SITES, SOURCES,
                           STATIONS, Request, WeatherError, nearest_station, obtain, parse_levels, parse_time,
                           sounding_time, utc_now)
+
+
+def _and(items):
+    """Words in a list, such as "2, 3 and 4"."""
+    items = [str(item) for item in items]
+    return " and ".join(filter(None, (", ".join(items[:-1]), items[-1])))
 
 
 def build_parser():
@@ -68,6 +74,17 @@ def build_parser():
 
     g = p.add_argument_group("Monte Carlo")
     g.add_argument("-n", "--runs", type=int, default=300)
+    g.add_argument("--speed", choices=hardware.LEVELS, default=None,
+                   help="how many of the computer's cores to use, worker processes that fly and "
+                        "draw side by side: minimum (one), low, medium, high (all but one core; "
+                        "the default) or maximum (every core). Where little memory is free, all "
+                        "but maximum use fewer. The results are the same at every speed; "
+                        "--speed-info says what each comes to here")
+    g.add_argument("--speed-info", action="store_true",
+                   help="say what was found about this computer and what each speed comes to, "
+                        "then stop")
+    g.add_argument("--workers", type=int, default=None, metavar="N",
+                   help="an exact number of worker processes, instead of --speed; 1 uses one core")
     g.add_argument("--seed", type=int, default=1)
     g.add_argument("--ignition-sigma", type=float, default=50.0, metavar="MS",
                    help="ignition scatter in milliseconds (default 50)")
@@ -168,7 +185,9 @@ def build_parser():
                    help="advanced: sounding station (default: the nearest of "
                         + ", ".join(f"{n} {v[0].split(',')[0]}" for n, v in STATIONS.items()) + ")")
     g.add_argument("--weather-refresh", action="store_true",
-                   help="download again even if the output folder already holds this weather")
+                   help="download again even if this weather is already kept: a download is "
+                        "kept in the output folder and in the settings folder, and a forecast "
+                        "is flown from there however old it is")
 
     g = p.add_argument_group("OhDuck: where to look when recovery ducks up")
     g.add_argument("--search-pack", action="store_true",
@@ -193,9 +212,16 @@ def build_parser():
     g.add_argument("--cord-broke", nargs="?", const="", metavar="WHEN",
                    help="the shock cord broke: as the first parachute pulled on it, or at "
                         "apogee, or at a time such as 12s")
+    g.add_argument("--search-detail", type=int, choices=range(1, len(ohduck.DETAIL) + 1),
+                   metavar=f"1-{len(ohduck.DETAIL)}",
+                   help=f"how many runs a search or search pack flies, from 1, fast, to "
+                        f"{len(ohduck.DETAIL)}, detailed (default {ohduck.STANDARD_DETAIL}). "
+                        "Level 1 flies 400 for each case of a pack (fewer for designs with "
+                        f"several stages); {_and(range(2, len(ohduck.DETAIL) + 1))} fly "
+                        f"{_and(f'{f:g}' for f in ohduck.DETAIL[1:])} times as many")
     g.add_argument("--search-runs", type=int, metavar="N",
-                   help="runs for each failure case of a search or search pack (default 400, "
-                        "fewer for designs with several stages)")
+                   help="an exact number of runs for each failure case of a search or search "
+                        "pack, instead of --search-detail")
 
     g = p.add_argument_group("rocket overrides and criteria")
     g.add_argument("--dry-mass", type=float, metavar="G", help="mass without any motors, grams")
@@ -234,8 +260,9 @@ def multilayer_weather(args, rocket):
                       source)
 
 
-def advanced_weather(args, rocket, settings, folder, warnings, say=None):
-    """Read or download the advanced weather into the settings."""
+def weather_request(args, rocket, now=None):
+    """What advanced weather a run asks for, as a weatherdata.Request. Raises ValueError if it
+    cannot be worked out (no launch site, say)."""
     saved = rocket.conditions
     source = args.weather_source
     if source is None:
@@ -261,14 +288,20 @@ def advanced_weather(args, rocket, settings, folder, warnings, say=None):
     elif needs_site:
         request.update(latitude=latitude, longitude=longitude)
     if source in ("forecast", "ensemble", "past") or source == "sounding" and not args.weather_file:
-        now = utc_now()
+        now = now or utc_now()
         if source == "past" and not args.launch_date:
             raise ValueError("past weather needs --launch-date")
         when = parse_time(args.launch_date or f"{now:%Y-%m-%d %H:%M}")
         if source == "sounding":
             when = sounding_time(when if args.launch_date else now, now)
         request["time"] = f"{when:%Y-%m-%d %H}:00"
-    request = Request(**request)
+    return Request(**request)
+
+
+def advanced_weather(args, rocket, settings, folder, warnings, say=None):
+    """Read or download the advanced weather into the settings."""
+    saved = rocket.conditions
+    request = weather_request(args, rocket)
     say = say or (lambda text: print(f"  {text}", flush=True))
     weather, elevation = obtain(request, folder, warnings, refresh=args.weather_refresh, say=say)
     settings.weather = weather
@@ -335,6 +368,8 @@ def flight_settings(args, rocket, vehicle, folder, say=None):
 def validate(parser, args):
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.workers is not None and args.workers < 0:
+        parser.error("--workers must not be negative (0 chooses for you)")
     if args.search_runs is not None and args.search_runs < 20:
         parser.error("--search-runs must be at least 20")
     if args.search_pack and wants_search(args):
@@ -493,12 +528,13 @@ def ohduck_maps(args, vehicle, settings, folder, name, source, case, progress):
         if case is None:
             out = os.path.join(folder, "search_pack")
             page = searchpack.build(vehicle, settings, out, name, args.search_runs, when, source,
-                                    say, progress)
+                                    say, progress, detail=args.search_detail)
             print(f"\n  Search pack: {os.path.abspath(page)}")
         else:
             out = os.path.join(folder, "search")
             page, found = searchpack.search(vehicle, settings, case, out, name, args.search_runs,
-                                            when, say=say, progress=progress)
+                                            when, say=say, progress=progress,
+                                            detail=args.search_detail)
             print(f"\n  {case.name}")
             for spot in found["spots"]:
                 words = offlinepage.position(searchpack.site_of(settings), *spot.mode)
@@ -602,7 +638,29 @@ def animate(target):
     return 0
 
 
+def say_workers(*started):
+    """Say how many worker processes the run will keep busy, if there are any."""
+    pieces = sum(len(item.parts if hasattr(item, "parts") else
+                     [p for _, _, pending in item.items for p in pending.parts])
+                 for item in started if item is not None)
+    allowed = parallel.workers()
+    if allowed > 1 and pieces > 1:
+        busy = min(allowed, pieces)
+        why = "" if busy == allowed else f"; this run has {pieces} batches to fly at once"
+        print(f"  Speed {parallel.speed()}: {busy} worker processes fly at once "
+              f"(up to {allowed} are allowed{why})", flush=True)
+        if parallel.memory_note():
+            print(f"  {parallel.memory_note()}", flush=True)
+
+
 def main(argv=None):
+    try:
+        return _main(argv)
+    finally:
+        parallel.shutdown()  # work not yet started is dropped, so a failure does not wait for it
+
+
+def _main(argv):
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         from .gui import main as open_window
@@ -612,6 +670,16 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     validate(parser, args)
+    parallel.set_speed(args.speed)
+    parallel.set_workers(args.workers)
+    if args.speed_info:
+        print(hardware.describe(hardware.detect()))
+        print()
+        print(f"  In use now: speed {parallel.speed()}, {parallel.workers()} "
+              f"worker process{'es' * (parallel.workers() != 1)}")
+        if parallel.memory_note():
+            print(f"  {parallel.memory_note()}")
+        return 0
     if args.animate:
         return animate(args.animate)
     if args.demo:
@@ -696,7 +764,19 @@ def main(argv=None):
     def stage(label):
         print(f"\n  Extra study: {label}", flush=True)
 
-    study = run_study(vehicle, settings, progress)
+    # Everything that can be flown is started now, the main study first: with several workers
+    # the extra studies are flown while the main one is, and with one they wait their turn.
+    extra_runs = min(settings.runs, 150)
+    alone = args.no_breakdown and args.sweep is None and settings.runs + 1 <= settings.batch
+    main_study = PendingStudy(vehicle, settings, spread=not alone)  # one batch: nothing beside it
+    breakdown_study = None if args.no_breakdown else start_breakdown(vehicle, settings, extra_runs)
+    sweep_study = None
+    if args.sweep is not None:
+        levels = args.sweep or [0, 10, 25, 50, 100, 200]
+        sweep_study = start_sweep(vehicle, settings, sorted(max(v, 0) / 1000 for v in levels),
+                                  extra_runs)
+    say_workers(main_study, breakdown_study, sweep_study)
+    study = main_study.result(progress)
     print()
     top_mach = float(np.nanmax(study.records["mach"]))
     if top_mach > TRANSONIC_MACH:
@@ -713,13 +793,8 @@ def main(argv=None):
             vehicle.warnings.append(f"flights climb to {highest:.0f} m above the site, past the "
                                     f"{what} at {top:.0f} m; above it the wind is held constant")
 
-    extra_runs = min(settings.runs, 150)
-    variants = None if args.no_breakdown else breakdown(vehicle, settings, extra_runs, stage)
-    sweep_results = None
-    if args.sweep is not None:
-        levels = args.sweep or [0, 10, 25, 50, 100, 200]
-        sweep_results = sweep(vehicle, settings, sorted(max(v, 0) / 1000 for v in levels),
-                              extra_runs, stage)
+    variants = None if breakdown_study is None else breakdown_study.result(stage)
+    sweep_results = None if sweep_study is None else sweep_study.result(stage)
 
     print("\n  Drawing charts...", flush=True)
     report = write_report(folder, vehicle, study, variants, sweep_results, source=source)

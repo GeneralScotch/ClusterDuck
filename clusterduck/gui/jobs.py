@@ -8,12 +8,14 @@ import os
 import queue
 import random
 import re
+import signal
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass
 
 from .. import cli  # first: it explains a missing package
+from .. import hardware, ohduck, weatherdata
 from ..motordb import default_database
 from ..motors import load_database
 from ..ork import load_xml
@@ -39,6 +41,7 @@ class Field:
 FIELDS = (
     Field("Monte Carlo", "runs", "Number of runs", "whole"),
     Field("Monte Carlo", "seed", "Random seed", "whole"),
+    Field("Monte Carlo", "speed", "Speed", "choice"),
     Field("Monte Carlo", "aoa_limit", "Angle of attack limit (deg)"),
     Field("Monte Carlo", "min_speed", "Score angle above (m/s)"),
     Field("Ignition", "ignition_sigma", "Ignition scatter (ms)"),
@@ -78,7 +81,9 @@ FIELDS = (
 LABELS = {f.key: f.label for f in FIELDS}
 OVERRIDES = ("dry_mass", "dry_cg", "cd")
 DISTRIBUTIONS = cli.IGNITION_DISTRIBUTIONS
+MACHINE = hardware.detect()  # the speeds on offer depend on the computer
 CHOICES = {"ignition_dist": DISTRIBUTIONS, "weather": ("auto",) + WEATHER_MODELS,
+           "speed": tuple(level.name for level in hardware.levels(MACHINE)),
            "delay_dist": cli.DELAY_DISTRIBUTIONS, "delay_units": ("s", "pct")}
 SWEEP_LEVELS = "0 10 25 50 100 200"
 
@@ -127,6 +132,7 @@ def default_form():
 
     form = {f.key: show(getattr(args, f.key)) for f in FIELDS}
     form.update({key: show(getattr(args, key)) for key in WEATHER_KEYS})
+    form["speed"] = hardware.resolve(hardware.DEFAULT, MACHINE).name
     form.update(config="", motor="", no_saved_calibration=False, breakdown=True, descent=True,
                 sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False,
                 search_pack=False)
@@ -193,6 +199,9 @@ def run_arguments(design, motor_paths, form, out):
         text = form.get(entry.key, "").strip()
         if entry.key in OVERRIDES or entry.key in unused or not text:
             continue
+        if entry.key == "speed" and (hardware.resolve(text, MACHINE)
+                                     == hardware.resolve(hardware.DEFAULT, MACHINE)):
+            continue  # the program's own choice, which is the same on this computer
         if entry.kind != "choice":
             _check_number(text, entry.label, entry.kind == "whole")
         arguments.append(f"{_flag(entry.key)}={text}")
@@ -211,6 +220,9 @@ def run_arguments(design, motor_paths, form, out):
         arguments += ["--sweep", *levels]
     if form.get("search_pack"):
         arguments += ["--search-pack", "--study-too"]
+    detail = ohduck.detail_level(form.get("search_detail"))  # the OhDuck tab's
+    if detail != ohduck.STANDARD_DETAIL:
+        arguments.append(f"--search-detail={detail}")
     arguments.append(f"--out={out}")
     return arguments
 
@@ -576,6 +588,20 @@ def parse_options(arguments):
     return args
 
 
+def stored_forecast(args, rocket, now=None):
+    """(request, weather, age) if the run described by args flies a live forecast or ensemble
+    that an earlier download kept, and it was not asked to download again; else None. The
+    window asks what to do about it before the run starts."""
+    if args.weather_refresh or cli.weather_model(args, rocket) != "advanced":
+        return None
+    try:
+        request = cli.weather_request(args, rocket, now)
+    except ValueError:
+        return None  # the run says what is wrong
+    kept = weatherdata.stored_forecast(request, now=now)
+    return None if kept is None else (request, *kept)
+
+
 def list_configurations(path):
     """(number, name) of every motor configuration in a design; empty if unreadable."""
     try:
@@ -616,6 +642,20 @@ def time_left(done, total, elapsed):
     return f"about {seconds / 60:.0f} min of runs left"
 
 
+def _end(process):
+    """Stop a run and the worker processes it has started."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15)
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if process.poll() is None:
+        process.terminate()
+
+
 class Job:
     """One simulation run in its own process, so the window stays responsive."""
 
@@ -627,7 +667,8 @@ class Job:
             [python_executable(), "-u", "-m", "clusterduck", *arguments], cwd=ROOT,
             env=dict(os.environ, PYTHONIOENCODING="utf-8"), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
-            errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            start_new_session=os.name != "nt")  # a group of its own, with its workers
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
@@ -651,4 +692,4 @@ class Job:
     def cancel(self):
         self.cancelled = True
         if self.process.poll() is None:
-            self.process.terminate()
+            _end(self.process)

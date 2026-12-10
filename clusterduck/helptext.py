@@ -45,6 +45,14 @@ SETTINGS = {
             "charts and the worst case but take longer. 300 is the usual starting point.",
     "seed": "Starts the random numbers. The same seed, design and settings give the same "
             "results; a new seed draws a different set of flights.",
+    "speed": "How much of this computer to use. Several worker processes fly and draw side by "
+             "side: minimum uses one core and leaves the computer free, high all but one core "
+             "(the usual choice), maximum every core. The results are exactly the same at every "
+             "speed, only the time differs. A small study has only a few batches to fly, so it "
+             "cannot use many cores; more runs can. If little memory is free just now, all but "
+             "maximum use fewer workers and a note under the speed says so; maximum uses every "
+             "core as asked, and warns that the computer may slow down. This is kept for this "
+             "computer, not in saved settings.",
     "aoa_limit": "An angle of attack above this is counted as too high in the report. "
                  "Usual value 10 degrees.",
     "min_speed": "Angle of attack is not scored while the rocket is slower than this, since "
@@ -155,8 +163,9 @@ SETTINGS = {
     "launch_date": "When the rocket will fly, in UTC: click the date to pick a day from the "
                    "calendar, then set the hour. Blank means now.",
     "station": "The balloon sounding station. Blank means the nearest one.",
-    "weather_refresh": "Download the weather again even if the results folder already has "
-                       "the same request saved.",
+    "weather_refresh": "Download the weather again even if the same request is already kept. "
+                       "Without this, a stored forecast is flown only after a window tells "
+                       "you how old it is and you choose to keep it.",
     # Reports tab: the landing map
     "sigma": "Outline where each stage came down: the solid 1σ area holds about 39 % of its "
              "landings and the dashed 2σ area about 86 %. Each stage has its own colour.",
@@ -184,6 +193,9 @@ SETTINGS = {
                    "that time is then used. Blank uses the Simulate tab's weather.",
     "ohduck_prepare": "Make a search pack before the launch: maps for every way the recovery "
                       "could fail, saved as a page that works on a phone with no network.",
+    "ohduck_detail": "How many runs are flown. Towards Detailed, more runs give smoother areas "
+                     "and more runs that match what was seen, but take longer. It applies to "
+                     "what is flown from now on: a search pack keeps the runs it was made with.",
     "ohduck_view": "Play the run that best fits what is marked and seen, in 3D on the View tab.",
     "ohduck_export": "Save what is on screen as a page for a phone with no network, and as KML "
                      "and GPX.",

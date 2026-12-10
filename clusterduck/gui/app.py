@@ -91,6 +91,8 @@ class App(tk.Tk):
         """Every setting, from whichever tab holds it."""
         form = self.simulate.values() if self.simulate else jobs.default_form()
         form.update(self.design.choices())
+        form["search_detail"] = (self.ohduck.detail if self.ohduck is not None
+                                 else prefs.load().get("search_detail"))
         return form
 
     def design_changed(self):

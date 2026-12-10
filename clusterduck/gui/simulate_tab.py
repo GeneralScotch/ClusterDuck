@@ -7,10 +7,10 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .. import helptext
+from .. import hardware, helptext, parallel
 from ..files import free_folder
 from ..weatherdata import SITES
-from . import jobs, saved
+from . import forecast_age, jobs, prefs, saved
 from .tooltip import attach
 from .weather_dialog import WeatherDialog
 from .widgets import Note, ScrollFrame, Section, px
@@ -171,6 +171,16 @@ class SimulateTab(ttk.Frame):
             self.weather_note = ttk.Label(frame, style="Muted.TLabel", justify="left",
                                           wraplength=px(self, 300))
             self.weather_note.grid(row=row + 1, column=0, columnspan=3, sticky="w", pady=(0, 2))
+        if entry.key == "speed":
+            self.speed_note = ttk.Label(frame, style="Muted.TLabel")
+            self.speed_note.grid(row=row, column=2, sticky="w", padx=(6, 0), pady=1)
+            holder = ttk.Frame(frame)  # takes no room until there is a warning to show
+            holder.grid(row=row + 1, column=0, columnspan=3, sticky="w")
+            self.speed_warning = ttk.Label(holder, style="Muted.TLabel", justify="left",
+                                           wraplength=px(self, 300))
+            variable.set(self._remembered_speed())
+            variable.trace_add("write", lambda *a: self.speed_changed())
+            self.speed_changed(remember=False)
         if entry.key == "seed":
             self.seed_button = ttk.Button(frame, text="Randomise", style="Inline.TButton",
                                           command=self.randomise_seed)
@@ -270,18 +280,45 @@ class SimulateTab(ttk.Frame):
         """Show saved settings. Returns notes on any that could not be used."""
         form, notes = saved.apply_settings(settings, self.defaults, len(self.failures))
         for key, variable in self.vars.items():
-            variable.set(form[key])
+            if key not in saved.MACHINE_KEYS:  # the computer's, not the settings file's
+                variable.set(form[key])
         for i, variable in enumerate(self.failures):
             variable.set(i + 1 in form["fail_motor"])
         self.update_badges()
         return notes
+
+    def _remembered_speed(self):
+        """The speed last chosen on this computer, as one of those it offers."""
+        name = prefs.load().get("speed")
+        return hardware.resolve(name if name in hardware.LEVELS else hardware.DEFAULT,
+                                jobs.MACHINE).name
+
+    def speed_changed(self, remember=True):
+        """Show what the speed comes to, use it for the work done in this window, and keep it."""
+        level = hardware.resolve(self.vars["speed"].get(), jobs.MACHINE)
+        self.speed_note.configure(text=hardware.label(level, jobs.MACHINE))
+        parallel.set_speed(level.name)
+        self.speed_memory()
+        if remember:
+            prefs.save(speed=level.name)
+
+    def speed_memory(self):
+        """Say so under the speed when the free memory holds the workers back, or when maximum
+        asks for more than it holds. The memory is looked at now, not when the window opened."""
+        text = hardware.memory_note(parallel.speed(), hardware.detect())
+        self.speed_warning.configure(text=text)
+        if text:
+            self.speed_warning.pack(anchor="w", pady=(0, 2))
+        else:
+            self.speed_warning.pack_forget()
 
     def randomise_seed(self):
         self.vars["seed"].set(jobs.random_seed(self.vars["seed"].get()))
 
     def reset(self):
         for key, variable in self.vars.items():
-            variable.set(self.defaults[key])
+            if key not in saved.MACHINE_KEYS:
+                variable.set(self.defaults[key])
         for variable in self.failures:
             variable.set(False)
         self.update_badges()
@@ -395,6 +432,7 @@ class SimulateTab(ttk.Frame):
     def run(self):
         if self.job is not None:
             return
+        self.speed_memory()
         design = self.app.design
         design.reload_if_changed()
         if design.vehicle is None:
@@ -409,7 +447,7 @@ class SimulateTab(ttk.Frame):
         folder = os.path.normpath(os.path.join(jobs.ROOT, folder))
         try:
             arguments = jobs.run_arguments(design.path, design.motor_paths, self.app.form(), folder)
-            jobs.parse_options(arguments)
+            args = jobs.parse_options(arguments)
         except ValueError as exc:
             for section in self.sections.values():  # the mistake may be folded away
                 if section.badge:
@@ -420,6 +458,11 @@ class SimulateTab(ttk.Frame):
                 "Replace the report?", f"{folder}\nalready holds a report. Replace it?",
                 parent=self, default="no"):
             return
+        fresh = forecast_age.ask(self, args, design.vehicle.rocket)
+        if fresh is None:
+            return
+        if fresh:
+            arguments.append("--weather-refresh")
         self.log.set("")
         try:
             self.job = jobs.Job(arguments)

@@ -22,6 +22,21 @@ Try it on your phone with the network off before the day. Some file viewers (the
 
 *Make a search pack too* on the Simulate tab makes one after a study, and `--search-pack` does on the command line.
 
+## Fast or detailed
+
+The slider at the top right sets how many runs are flown, for a search on the day and for a search pack made from now on:
+
+| Stop | Runs a search | Runs for each case of a pack |
+| --- | --- | --- |
+| **Fast** | 250 | 400 |
+| 2 | 500 | 800 |
+| 3 | 1,000 | 1,600 |
+| **Detailed** | 2,000 | 3,200 |
+
+Designs with several stages fly fewer, as the line under the slider shows. More runs give smoother areas, and more runs that match what was seen, so the areas can be trusted further when only a few runs match. They take longer, and the pack file is bigger. Fewer than the Fast stop would save little time.
+
+Moving it flies what is on screen again. A search pack keeps the runs it was made with: anything flown on top of it, such as a failure the pack does not hold or a GPS fix, uses the slider. The choice is remembered on this computer. On the command line it is `--search-detail 1` to `4`, or `--search-runs` for an exact number.
+
 ## On the day
 
 1. Press **Search for this design**, or **Open search pack…** for one made earlier.

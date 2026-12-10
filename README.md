@@ -221,8 +221,13 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
   not used.
 * Downloads happen when the run starts. The site and time (or the station) are
   sent to Open-Meteo or the University of Wyoming; nothing about the rocket is.
-  What arrives is kept as `weather.json` in the results folder and used again for
-  the same request, unless you give `--weather-refresh`.
+  What arrives is kept as `weather.json` in the results folder and in the `weather`
+  folder of the settings folder (`%APPDATA%\ClusterDuck`, or `~/.config/ClusterDuck`),
+  and used again for the same request, so a new results folder does not download it
+  twice. A forecast is used however old it is: the run says how old, and
+  `--weather-refresh` downloads a fresh one. The window asks before using an old
+  forecast. A live forecast is deleted a week after its launch time; past forecasts and
+  soundings are kept.
 
 ## Useful options
 
@@ -253,8 +258,64 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--config`, `--motor C6` | pick a motor configuration, or fill every mount | file default |
 | `--aoa-limit DEG` | angle of attack considered too high | 10 |
 | `-n`, `--seed`, `-o` | number of runs, random seed, output folder | 300, 1, `results/<name>` |
+| `--speed LEVEL` | how much of the computer to use: `minimum`, `low`, `medium`, `high` or `maximum` (see [Speed](#speed)) | high |
 
 `python -m clusterduck --help` lists everything.
+
+## Speed
+
+A study is flown in batches of 250 runs, and the extra studies (the one-source-at-a-time
+breakdown and the ignition sweep), the failure cases of an OhDuck search pack and the report's
+chart pictures are all independent pieces of work. ClusterDuck hands them to **worker
+processes** that run at the same time. The results are the same as with one process: every
+number and every picture agrees byte for byte whatever the number of workers, because the work is
+always cut into the same pieces.
+
+Choose **Speed** under *Monte Carlo* in the Simulate tab, or `--speed` on the command line:
+
+| Speed | Worker processes |
+|---|---|
+| `minimum` | one: everything in one process, the computer stays free for other things |
+| `low` | a quarter of the physical cores |
+| `medium` | half of them |
+| `high` (the default) | all but one of them, so the window and the rest of the computer keep a core; at least two where the computer has four processors or more |
+| `maximum` | every processor the program may use |
+
+ClusterDuck finds out what the computer has, so the speeds on offer fit it, and the window says
+what each comes to ("7 of 8 cores"). `python -m clusterduck --speed-info` prints what was found
+and what every speed comes to. It looks at:
+
+* **the processors the program may use**, which can be fewer than the computer has if it was
+  started with a limited set, or in a container with a CPU limit (Linux);
+* **physical cores**: two threads sharing one core (hyper-threading) count once for `low`,
+  `medium` and `high`, because they gain little on this kind of work, and both for `maximum`;
+* **free memory**, looked at when a run starts: each worker is allowed about 256 MB (a 1,500-run
+  study with its charts peaked at about 120 MB a worker), and `minimum`, `low`, `medium` and
+  `high` are held to the workers that fit in half of what is free, so a computer short of memory
+  uses fewer, and the run log and a note under the Speed setting say so. The speeds on offer
+  depend on the cores alone, so they do not change with what else is open. `maximum` is every
+  processor as asked, with a warning if that is more than the free memory holds;
+* **at most 61 workers**, the most Windows can wait on at once.
+
+On a computer with few cores, several speeds come to the same number, and only one of them is
+offered. The speed is kept for the computer in its preferences, not in saved
+settings or simulation files, which may be opened on another one.
+
+How much it gains depends on how many pieces of work there are. A study of 300 runs is two
+batches and, with the breakdown, four pieces, so it gains less than one of 1,500 runs with seven
+batches; the run says how many workers are busy. About 1,000 to 3,250 runs, depending on which
+extra studies are on, keep sixteen workers busy. A single OhDuck search at the *Fast* end of its
+slider is one batch and does not gain at all, while a more detailed one, or a search pack of many
+failure cases, does: on an 8-core laptop 1,000 runs took about as long as 500. Cutting a batch into
+smaller ones would use more cores but would change the results slightly (the runs of a batch
+share their time steps), so it is not done.
+
+`--workers N` (or the `CLUSTERDUCK_WORKERS` environment variable) sets an exact number of workers
+instead, for scripts and tests; 1 means one process.
+
+It has been run for real on one computer only (Windows, 8 cores); the other platforms' detection
+is written from their documentation and checked with pretend machines, and if it finds nothing
+it counts every processor as a core and does not limit by memory.
 
 ## Output
 
@@ -508,7 +569,13 @@ python -m clusterduck myrocket.ork --search --fail-device main:apogee --site sar
 ```
 
 `--fail-charge`, `--fail-separation`, `--fail-motor` and `--cord-broke` describe
-the others, and `--search-runs` sets how many runs each case flies.
+the others.
+
+How many runs are flown is set by the *Fast* to *Detailed* slider on the tab, or
+`--search-detail 1` to `4`: from 250 runs a search and 400 for each case of a
+pack (fewer for staged designs) up to eight times as many, for smoother areas
+and more runs that match what was seen. `--search-runs N` gives an exact number
+for each case instead.
 
 These flights come down onto the terrain, from the same public heights as the 3D
 view, and the maps are drawn from them and OpenStreetMap. Nothing here has been

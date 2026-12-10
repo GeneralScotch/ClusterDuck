@@ -8,6 +8,7 @@ import html
 import io
 import math
 import os
+import pickle
 import uuid
 import warnings
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from . import chartdata, replay, safety, siteimage
+from . import chartdata, parallel, replay, safety, siteimage
 from .chartdata import (REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, Landing,
                         worst_run)
 from .files import VIEWS, Layers, apply_view
@@ -45,6 +46,14 @@ plt.rcParams.update({
     "axes.titlesize": 10.5, "axes.titleweight": "semibold", "axes.titlelocation": "left",
     "legend.frameon": False,
 })
+
+
+def _fraction_percent(value, _):
+    return f"{value * 100:.0f} %"
+
+
+def _bearing(value, _):
+    return f"{value % 360:.0f}"
 
 
 def _rail_shade(ax, data, spread=True):
@@ -694,7 +703,7 @@ def figure_landing_heatmap(source, stage=0, image=None, labels=()):
                    colors="white" if image else INK, linewidths=0.4,
                    alpha=0.6 if image else 0.25, zorder=1.1)
         scale = fig.colorbar(bands, ax=ax, fraction=0.046, pad=0.03,
-                             ticks=HEAT_LEVELS, format=FuncFormatter(lambda v, _: f"{v * 100:.0f} %"))
+                             ticks=HEAT_LEVELS, format=FuncFormatter(_fraction_percent))
         scale.set_label("landing concentration (share of the densest spot)")
         scale.outline.set_visible(False)
         scale.ax.tick_params(labelsize=8)
@@ -1105,7 +1114,7 @@ def figure_weather(spread, view="all"):
         if key == "direction":
             step = next((s for s in (10, 15, 30, 45, 90) if 2 * half / s <= 6), 180)
             ax.xaxis.set_major_locator(MultipleLocator(step))
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v % 360:.0f}"))
+            ax.xaxis.set_major_formatter(FuncFormatter(_bearing))
     axes[0].set_ylim(0, spread.heights[-1])
     axes[0].set_ylabel("height above the launch site (m)")
     fig.tight_layout(rect=(0, 0, 1, 0.92))
@@ -1289,6 +1298,9 @@ def rocket_rows(vehicle):
     return info, motors
 
 
+PLACE = "{{picture}}"  # where a picture goes in the page until it has been made
+
+
 def png_bytes(fig):
     """The figure as the picture a report holds; the figure is closed."""
     buffer = io.BytesIO()
@@ -1297,11 +1309,45 @@ def png_bytes(fig):
     return buffer.getvalue()
 
 
-def _png(fig, folder, name):
-    data = png_bytes(fig)
-    with open(os.path.join(folder, name + ".png"), "wb") as handle:
-        handle.write(data)
-    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+def _png_of(blob):
+    """What a worker does with a figure that was sent to it: its picture."""
+    return png_bytes(pickle.loads(blob))
+
+
+class _Done:
+    def __init__(self, value):
+        self.value = value
+
+    def result(self):
+        return self.value
+
+
+class _Picture:
+    """A figure's picture that a worker is making. If the worker cannot, it is made here."""
+
+    def __init__(self, blob):
+        self.blob, self.job = blob, parallel.submit(_png_of, blob)
+
+    def result(self):
+        try:
+            return self.job.result()
+        except Exception:
+            return _png_of(self.blob)
+
+
+def _picture(fig):
+    """The figure's PNG, with result() giving the bytes; the figure is closed. The drawing of a
+    picture takes longer than the building of a figure, so with workers it is done by one while
+    the next figures are built; a figure that cannot be sent to one is drawn here."""
+    if parallel.workers() > 1:
+        try:
+            blob = pickle.dumps(fig, pickle.HIGHEST_PROTOCOL)
+        except Exception:
+            blob = None
+        if blob is not None:
+            plt.close(fig)
+            return _Picture(blob)
+    return _Done(png_bytes(fig))
 
 
 def _table(rows, header=None):
@@ -1621,9 +1667,12 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None, sour
         f"<div class=tile><div class=k>{html.escape(k)}</div><div class=v>{html.escape(v)}</div>"
         f"<div class=n>{html.escape(n)}</div></div>" for k, v, n in headline(vehicle, study)) + "</div>")
 
+    pictures = []  # (index in parts, name, picture): the pictures are put in when they are made
+
     def image(name, fig, classes, extra=""):
         cls = f" class='{' '.join(classes)}'" if classes else ""
-        parts.append(f"<img{cls} alt='{name}'{extra} src='{_png(fig, folder, name)}'>")
+        pictures.append((len(parts), name, _picture(fig)))
+        parts.append(f"<img{cls} alt='{name}'{extra} src='{PLACE}'>")
 
     def section(title, text, *figures, small=False):
         """figures: (name, figure), (name, figure, attributes) with extra attributes for the
@@ -1756,6 +1805,13 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None, sour
             + "".join(f"<option value={key}>{label}</option>" for key, label in VIEWS)
             + "</select><span>Changes the charts only. Headline figures and tables always include "
             "every run.</span></div>")
+
+    for index, name, picture in pictures:
+        data = picture.result()
+        with open(os.path.join(folder, name + ".png"), "wb") as handle:
+            handle.write(data)
+        parts[index] = parts[index].replace(
+            PLACE, "data:image/png;base64," + base64.b64encode(data).decode("ascii"))
 
     write_csv(os.path.join(folder, "runs.csv"), vehicle, study)
     path = os.path.join(folder, "report.html")

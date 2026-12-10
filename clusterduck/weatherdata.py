@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import html
 import json
 import math
@@ -18,13 +19,15 @@ import re
 import shutil
 import ssl
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
+from . import safety
 from .weather import G0, R_AIR, Advanced, Profile, standard, standard_profile
 
 SOURCES = ("forecast", "ensemble", "past", "sounding", "custom", "saved", "standard")
@@ -611,6 +614,7 @@ def download(request, warnings, get=fetch, now=None):
 # --- saved weather ----------------------------------------------------------
 
 def save(path, weather, request, elevation):
+    """Write weather.json, whole or not at all: a window closed half way leaves the old file."""
     members = [{"label": p.label,
                 **{n: [round(float(v), 4) for v in getattr(p, n)]
                    for n in ("altitude", "temperature", "pressure", "east", "north")}}
@@ -619,8 +623,14 @@ def save(path, weather, request, elevation):
             "fetched": weather.fetched, "data_top": weather.data_top, "elevation": elevation,
             "request": asdict(request), "members": members}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, separators=(",", ":"))
+    partial = f"{path}.{os.getpid()}.part"
+    try:
+        with open(partial, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, separators=(",", ":"))
+        os.replace(partial, path)
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
 
 
 def load(path):
@@ -638,28 +648,168 @@ def load(path):
         raise WeatherError(f"{path} could not be read as saved weather: {exc}") from None
 
 
-def obtain(request, folder, warnings, refresh=False, say=print, get=fetch, now=None):
-    """The weather a run flies, kept in folder/weather.json.
+# --- the weather store ------------------------------------------------------
+#
+# Every download is also kept in the settings folder, one file for each request, so a run in a
+# new results folder flies the weather already downloaded instead of downloading it again. A
+# past forecast or a balloon sounding never changes, so a kept one is used without asking. A
+# live forecast does change, so the window tells the user how old the kept one is and asks.
 
-    A download already saved there for the same request is used again unless refresh.
-    Returns (weather, ground elevation or None).
+LIVE = ("forecast", "ensemble")      # the sources that go out of date
+KEEP_LIVE = dt.timedelta(days=7)     # a live forecast is deleted this long after its launch time
+
+
+def store_folder():
+    return os.path.join(safety.config_folder(), "weather")
+
+
+def _normal(request):
+    """The request as the store compares it: the site to about 10 m."""
+    if request.latitude is None or request.longitude is None:
+        return request
+    return replace(request, latitude=round(request.latitude, 4),
+                   longitude=round(request.longitude, 4))
+
+
+def _store_name(request):
+    """sounding_2026121200_<digest>.json: the hour is in the name so old files can be found."""
+    text = json.dumps(asdict(_normal(request)), sort_keys=True)
+    digest = hashlib.sha256(f"{SAVED_FORMAT} {text}".encode()).hexdigest()[:16]
+    return f"{request.source}_{re.sub(r'[^0-9]', '', request.time)[:10]}_{digest}.json"
+
+
+def parse_fetched(text):
+    """When a download was made, from its 'YYYY-MM-DD HH:MM UTC' stamp, or None."""
+    try:
+        return dt.datetime.strptime(text.strip().removesuffix(" UTC"), "%Y-%m-%d %H:%M")
+    except (AttributeError, ValueError):
+        return None
+
+
+def age_text(age):
+    """A time span as 'under a minute', '12 minutes', '5 h 12 min' or '2 days 3 h'."""
+    minutes = max(0, int(age.total_seconds() // 60))
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"{minutes} minute{'' if minutes == 1 else 's'}"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours} h {minutes} min"
+    days, hours = divmod(hours, 24)
+    return f"{days} days {hours} h"
+
+
+def _stored(request, store=None):
+    """(weather, elevation) kept in the store for a request, or None. A file that cannot be read
+    counts as none: it is written over by the next download."""
+    path = os.path.join(store or store_folder(), _store_name(request))
+    if not os.path.isfile(path):
+        return None
+    try:
+        weather, elevation, kept = load(path)
+    except WeatherError:
+        return None
+    return (weather, elevation) if _normal(kept) == _normal(request) else None
+
+
+def stored_forecast(request, store=None, now=None):
+    """(weather, age) of the live forecast or ensemble kept for a request, or None. Only these
+    are asked about: the others do not go out of date."""
+    if request.source not in LIVE:
+        return None
+    found = _stored(request, store)
+    when = parse_fetched(found[0].fetched) if found else None
+    if when is None:
+        return None
+    return found[0], max(dt.timedelta(0), (now or utc_now()) - when)
+
+
+def keep(request, weather, elevation, store=None, now=None):
+    """Put a download in the store and clear out the old. A store that cannot be written to is
+    no reason to fail a run."""
+    folder = store or store_folder()
+    try:
+        save(os.path.join(folder, _store_name(request)), weather, request, elevation)
+        tidy(folder, now)
+    except OSError:
+        pass
+
+
+def tidy(folder, now=None):
+    """Delete live forecasts whose launch time passed a week ago, and the leftovers of a write
+    that was cut short. Past forecasts and soundings are kept."""
+    now = now or utc_now()
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        try:
+            if name.endswith(".part"):
+                if time.time() - os.path.getmtime(path) > 3600:
+                    os.remove(path)
+                continue
+            source, _, rest = name.partition("_")
+            if source in LIVE and name.endswith(".json"):
+                launch = dt.datetime.strptime(rest.partition("_")[0], "%Y%m%d%H")
+                if launch < now - KEEP_LIVE:
+                    os.remove(path)
+        except (OSError, ValueError):
+            continue
+
+
+def _reuse(request, path, store):
+    """The newer of the weather kept for a request in the results folder and in the store:
+    (weather, elevation, where) with where 'folder' or 'store', or None."""
+    found = []
+    if os.path.isfile(path):
+        try:
+            weather, elevation, earlier = load(path)
+        except WeatherError:
+            pass
+        else:
+            if _normal(earlier) == _normal(request):
+                found.append((weather, elevation, "folder"))
+    kept = _stored(request, store)
+    if kept:
+        found.append((*kept, "store"))
+    # the folder comes first, so that the same download kept in both is read from there
+    return max(found, key=lambda f: parse_fetched(f[0].fetched) or dt.datetime.min,
+               default=None)
+
+
+def obtain(request, folder, warnings, refresh=False, say=print, get=fetch, now=None, store=None):
+    """The weather a run flies, kept in folder/weather.json and in the store.
+
+    A download already kept for the same request, in the folder or in the store (the newer of
+    the two), is used again unless refresh. Returns (weather, ground elevation or None).
     """
     path = os.path.join(folder, SAVED)
     if request.source == "saved":
         if not request.file:
             raise WeatherError("saved weather needs the weather.json to read")
         weather, elevation, request = load(request.file)
-    else:
-        if downloads(request) and not refresh and os.path.isfile(path):
-            try:
-                weather, elevation, earlier = load(path)
-            except WeatherError:
-                earlier = None
-            if earlier == request:
-                say(f"Using the weather already saved in {path} (downloaded {weather.fetched})")
-                return weather, elevation
-        if downloads(request):
+        save(path, weather, request, elevation)
+        return weather, elevation
+    reused = None
+    if downloads(request):
+        if not refresh:
+            reused = _reuse(request, path, store)
+        if reused is None:
             say("Downloading weather...")
+    if reused is None:
         weather, elevation = download(request, warnings, get, now)
-    save(path, weather, request, elevation)
+        if downloads(request):
+            keep(request, weather, elevation, store, now)
+        save(path, weather, request, elevation)
+        return weather, elevation
+    weather, elevation, where = reused
+    when = parse_fetched(weather.fetched)
+    ago = f", {age_text((now or utc_now()) - when)} ago" if when else ""
+    hint = "; --weather-refresh downloads a fresh forecast" if request.source in LIVE else ""
+    say(f"Using the weather already saved in {path} (downloaded {weather.fetched}{ago}{hint})"
+        if where == "folder" else
+        f"Using the weather kept from an earlier run (downloaded {weather.fetched}{ago}{hint})")
+    if where == "store":
+        save(path, weather, request, elevation)
+    elif _stored(request, store) is None:
+        keep(request, weather, elevation, store, now)  # an older results folder feeds the store
     return weather, elevation

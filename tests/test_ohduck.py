@@ -4,7 +4,9 @@ python -m unittest discover tests
 Nothing is downloaded: the ground is flat and OpenStreetMap is empty.
 """
 
+import contextlib
 import datetime
+import io
 import json
 import math
 import os
@@ -12,6 +14,8 @@ import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ElementTree
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -354,6 +358,67 @@ class Pack(unittest.TestCase):
         self.assertIsNotNone(evidence.learned_bias(search.site))
 
 
+class Detail(unittest.TestCase):
+    """How many runs are flown, from fast to detailed."""
+
+    def test_the_fast_end_flies_the_standard_runs(self):
+        self.assertEqual(ohduck.detail_level(None), ohduck.STANDARD_DETAIL)
+        self.assertEqual(ohduck.STANDARD_DETAIL, 1)
+        for stages, live, extra, pack in ((1, 249, 499, 400), (2, 149, 249, 300),
+                                          (3, 99, 199, 200)):
+            for detail in (None, 1):
+                self.assertEqual(searchday.live_runs(stages, detail), (live, extra))
+                self.assertEqual(searchpack.runs_for(SimpleNamespace(n_stages=stages),
+                                                     detail=detail), pack)
+        self.assertEqual(searchpack.drift_each(), searchpack.DRIFT_EACH)
+
+    def test_each_level_flies_more(self):
+        one = SimpleNamespace(n_stages=1)
+        self.assertEqual([searchpack.runs_for(one, detail=level) for level in range(1, 5)],
+                         [400, 800, 1600, 3200])
+        self.assertEqual([searchday.live_runs(1, level)[0] for level in range(1, 5)],
+                         [249, 498, 996, 1992])
+        self.assertEqual(searchpack.drift_each(4), 8 * searchpack.DRIFT_EACH)
+        self.assertEqual(searchpack.runs_for(one, 60, detail=4), 60)  # an exact number wins
+
+    def test_a_level_not_on_offer_is_brought_in(self):
+        self.assertEqual(ohduck.detail_level(0), 1)
+        self.assertEqual(ohduck.detail_level(9), len(ohduck.DETAIL))
+        self.assertEqual(ohduck.detail_level("3"), 3)
+        self.assertEqual(ohduck.detail_level("lots"), ohduck.STANDARD_DETAIL)
+
+    def test_a_search_flies_again_when_the_detail_changes(self):
+        _, vehicle, settings = design("starter_G80T")
+        search = searchday.Search("starter", vehicle, settings)
+        self.assertEqual((search.detail, search.runs, search.extra_runs), (1, 249, 499))
+        before = search.flight_key()
+        search.set_detail(3)
+        self.assertEqual((search.runs, search.extra_runs), (996, 1996))
+        self.assertNotEqual(search.flight_key(), before)
+        self.assertEqual(search.snapshot().runs, 996)
+        made = searchday.Search("starter", vehicle, settings, detail=2)
+        self.assertEqual(made.runs, 498)
+
+    def test_the_command_line_passes_it_to_the_pack(self):
+        parse = cli.build_parser().parse_args
+        self.assertIsNone(parse(["x.ork"]).search_detail)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for wrong in ("0", str(len(ohduck.DETAIL) + 1)):
+                with self.assertRaises(SystemExit):
+                    parse(["x.ork", "--search-detail", wrong])
+        args = parse(["x.ork", "--search-pack", "--search-detail", "3"])
+        given = {}
+
+        def build(*arguments, **options):
+            given.update(options, runs=arguments[4])
+            return "page.html"
+
+        with mock.patch.object(searchpack, "build", build):
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.ohduck_maps(args, None, None, CONFIG.name, "x", None, None, None)
+        self.assertEqual((given["detail"], given["runs"]), (3, None))
+
+
 class Window(unittest.TestCase):
     """The parts of the OhDuck tab that need no screen."""
 
@@ -386,6 +451,26 @@ class Window(unittest.TestCase):
         form["search_pack"] = True
         args = jobs.parse_options(jobs.run_arguments("d.ork", [], form, "out"))
         self.assertTrue(args.search_pack and args.study_too)
+
+    def test_the_tab_s_detail_goes_to_the_job_but_not_into_a_settings_file(self):
+        from clusterduck.gui import jobs, ohduck_tab, saved
+
+        form = jobs.default_form()
+        for standard in (None, ohduck.STANDARD_DETAIL):
+            form["search_detail"] = standard
+            arguments = jobs.run_arguments("d.ork", [], form, "out")
+            self.assertFalse([a for a in arguments if a.startswith("--search-detail")])
+        form["search_detail"] = 4
+        arguments = ohduck_tab.search_arguments(jobs.run_arguments("d.ork", [], form, "out"),
+                                                form, "", True)
+        self.assertEqual(jobs.parse_options(arguments).search_detail, 4)
+        self.assertNotIn("search_detail", saved.settings_of(form))
+
+    def test_runs_in_two_figures(self):
+        from clusterduck.gui.ohduck_tab import about
+
+        self.assertEqual([about(n) for n in (99, 149, 249, 498, 996, 1992)],
+                         ["99", "150", "250", "500", "1,000", "2,000"])
 
 
 if __name__ == "__main__":

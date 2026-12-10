@@ -24,7 +24,7 @@ from .. import (evidence, gridref, helptext, offlinepage, ohduck, searchday, sea
                 siteimage, terrain, timeline)
 from ..ork import OrkError
 from ..weatherdata import SITES, parse_time, utc_now
-from . import jobs, theme
+from . import forecast_age, jobs, prefs, theme
 from .mapview import MapView
 from .ohduck_dialog import ObservationDialog
 from .theme import M, S, XS, px
@@ -79,6 +79,14 @@ class _Task:
             self.result.put(("error", traceback.format_exc()[-1500:]))
 
 
+def about(count):
+    """A number of runs to two figures, such as 250 for 249."""
+    if count < 100:
+        return str(count)
+    figures = 10 ** (len(str(count)) - 2)
+    return f"{int(round(count / figures)) * figures:,}"
+
+
 def safe_name(name):
     return re.sub(r"[^\w .()+-]", "_", name).strip(" .") or "rocket"
 
@@ -129,6 +137,10 @@ class OhDuckTab(ttk.Frame):
         self._refit = True
         self._polling = self._job_polling = None
         self._lines = []
+        # how many runs are flown, from fast to detailed: kept on this computer
+        self.detail = ohduck.detail_level(prefs.load().get("search_detail"))
+        self._detail_after = None
+        self._sliding = False
         self._build()
         self._show_state()
         self.bind("<Destroy>", self._destroyed, add="+")
@@ -188,6 +200,7 @@ class OhDuckTab(ttk.Frame):
         self.prepare_button = ttk.Button(bar, text="Prepare for launch day", command=self.prepare)
         self.prepare_button.pack(side="left", padx=(px(self, M), 0))
         attach(helptext.SETTINGS["ohduck_prepare"], self.prepare_button)
+        self._build_detail(bar)
 
         head = self.head = ttk.Frame(self)
         head.grid(row=1, column=0, sticky="ew", pady=(px(self, S), 0))
@@ -205,6 +218,27 @@ class OhDuckTab(ttk.Frame):
         self.incident_button = ttk.Button(head, text="Save incident record", command=self.incident)
         self.incident_button.grid(row=0, column=3, rowspan=2, padx=(px(self, S), 0))
         attach(helptext.SETTINGS["ohduck_incident"], self.incident_button)
+
+    def _build_detail(self, bar):
+        """The slider from fast to detailed, which sets how many runs are flown."""
+        group = ttk.Frame(bar)
+        group.pack(side="right", padx=(px(self, M), 0))
+        fast = ttk.Label(group, text="Fast")
+        fast.grid(row=0, column=0, padx=(0, px(self, XS)))
+        self.detail_scale = ttk.Scale(group, from_=1, to=len(ohduck.DETAIL), length=px(self, 110),
+                                      value=self.detail)
+        self.detail_scale.grid(row=0, column=1)
+        detailed = ttk.Label(group, text="Detailed")
+        detailed.grid(row=0, column=2, padx=(px(self, XS), 0))
+        self.detail_note = ttk.Label(group, style="Muted.TLabel")
+        self.detail_note.grid(row=1, column=0, columnspan=3)
+        self.detail_scale.bind("<ButtonPress-1>", lambda e: setattr(self, "_sliding", True),
+                               add="+")
+        self.detail_scale.bind("<ButtonRelease-1>", lambda e: self._detail_settled(), add="+")
+        attach(helptext.SETTINGS["ohduck_detail"], fast, self.detail_scale, detailed,
+               self.detail_note)
+        self._show_detail()
+        self.detail_scale.configure(command=self._detail_slid)
 
     def _build_busy(self):
         self.busy = ttk.Frame(self)
@@ -421,8 +455,53 @@ class OhDuckTab(ttk.Frame):
                            (self.incident_button, ready and not running)):
             button.state(["!disabled"] if on else ["disabled"])
 
+    # --- how much detail -------------------------------------------------------------
+
+    def _stages(self):
+        """The stages of the design searched for, or else of the one on the Design tab."""
+        if self.search is not None:
+            return self.search.vehicle.n_stages
+        design = self.app.design
+        return design.vehicle.n_stages if design is not None and design.vehicle else 1
+
+    def _show_detail(self):
+        """What the slider comes to, in runs."""
+        stages = self._stages()
+        live, _ = searchday.live_runs(stages, self.detail)
+        pack = searchpack.scaled(searchpack.PACK_RUNS.get(stages, 200), self.detail)
+        self.detail_note.configure(text=f"{about(live)} runs a search, {pack:,} a pack case")
+
+    def _detail_slid(self, value):
+        """The slider moved: it stops only at the levels on offer."""
+        level = min(max(int(round(float(value))), 1), len(ohduck.DETAIL))
+        if abs(float(value) - level) > 1e-6:
+            self.detail_scale.set(level)
+        if level == self.detail:
+            return
+        self.detail = level
+        prefs.save(search_detail=level)
+        self._show_detail()
+        if not self._sliding:  # the keyboard, or the program: no release to wait for
+            if self._detail_after is not None:
+                self.after_cancel(self._detail_after)
+            self._detail_after = self.after(500, self._detail_settled)
+
+    def _detail_settled(self):
+        """The slider has come to rest: fly what is shown again with that many runs."""
+        self._sliding = False
+        self._detail_after = None
+        search = self.search
+        if search is None or search.detail == self.detail:
+            return
+        if self.task is not None and self.task.done == self._opened:
+            return  # the search being set up takes the level when it is ready
+        search.set_detail(self.detail)
+        if search.timeline is not None:
+            self._changed()
+
     def refresh(self):
         """The tab has come to the front."""
+        self._show_detail()
         design = self.app.design
         if self.search is None:
             self.empty_note.configure(
@@ -624,10 +703,17 @@ class OhDuckTab(ttk.Frame):
             arguments = jobs.run_arguments(design.path, design.motor_paths, form, folder)
             arguments = with_site(arguments, self.site.get())
             arguments = search_arguments(arguments, form, self.when.get().strip(), pack)
-            return arguments, jobs.parse_options(arguments)
+            args = jobs.parse_options(arguments)
         except ValueError as exc:
             messagebox.showerror("Check the settings", str(exc), parent=self)
             return None
+        fresh = forecast_age.ask(self, args, design.vehicle.rocket)
+        if fresh is None:
+            return None  # the run was called off
+        if fresh:
+            arguments.append("--weather-refresh")
+            args.weather_refresh = True
+        return arguments, args
 
     def _folder(self, name):
         return os.path.join(jobs.RESULTS, safe_name(name))
@@ -656,11 +742,14 @@ class OhDuckTab(ttk.Frame):
             self.load_pack(path)
 
     def load_pack(self, path):
+        detail = self.detail
         self._start("Opening the search pack",
-                    lambda progress, say: searchday.Search.from_pack(path), self._opened)
+                    lambda progress, say: searchday.Search.from_pack(path, detail), self._opened)
 
     def _opened(self, search):
+        search.set_detail(self.detail)  # it may have been moved while this was being set up
         self.search = search
+        self._show_detail()
         self.selected, self.body, self.picked = None, 0, None
         self.hidden = set()
         self._part_names = None
@@ -1334,7 +1423,7 @@ class OhDuckTab(ttk.Frame):
     def _destroyed(self, event):
         if event.widget is not self:
             return
-        for name in ("_polling", "_job_polling"):
+        for name in ("_polling", "_job_polling", "_detail_after"):
             if getattr(self, name) is not None:
                 try:
                     self.after_cancel(getattr(self, name))

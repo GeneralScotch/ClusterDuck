@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 
 import numpy as np
 
+from . import parallel
 from .flight import (AS_DESIGNED, AT_APOGEE, AT_HEIGHT, AT_TIME, NEVER_OPENS, NO_SPLIT,
                      NOSE_FIRST, SPLIT_AT_APOGEE, SPLIT_AT_DEPLOY, SPLIT_AT_TIME, TUMBLING,
                      Pins, Start, ignition_plan)
@@ -38,6 +39,11 @@ APOGEE_FIX_SPEED = 10.0      # m/s the rocket is taken to be falling at, at a fi
 # runs flown together: a batch costs nearly as much for a few runs as for hundreds, so a search
 # takes bigger ones than a study (a few hundred MB at this size)
 SEARCH_BATCH = 500
+# how much detail a search has, from fast (level 1) to detailed: the runs flown as a share of the
+# standard ones. More runs give smoother areas and more runs that match what was seen. There is no
+# level below the standard: half the runs saves little, a batch costing about the same
+DETAIL = (1.0, 2.0, 4.0, 8.0)
+STANDARD_DETAIL = 1       # the level with the standard runs
 
 # where a run's rocket is kept at set times, for matching what was seen
 SAMPLE_TIMES = np.concatenate([np.arange(0, 60, 1.0), np.arange(60, 300, 3.0),
@@ -73,6 +79,14 @@ class Case:
     marks: dict = field(default_factory=dict)  # event key -> Mark
     fall: str = "either"   # with nothing open: "nose" first, "tumble", or either
     covers: list = field(default_factory=list)  # other failures that come to the same thing
+
+
+def detail_level(detail):
+    """A level of detail (DETAIL) as one on offer: the standard one for None or nonsense."""
+    try:
+        return min(max(int(detail), 1), len(DETAIL))
+    except (TypeError, ValueError):
+        return STANDARD_DETAIL
 
 
 def height_spread(altitude):
@@ -367,18 +381,44 @@ def _slim(vehicle, s, batch, out):
     return Record(body_names(vehicle), data)
 
 
+def _fly_batch(vehicle, s, inputs, ids):
+    """What a worker does: one batch flown, and slimmed down to what is kept of it."""
+    batch = make_batch(vehicle, s, inputs, ids)
+    batch.inputs = inputs
+    return _slim(vehicle, s, batch, batch.run())
+
+
+def fly_all(vehicle, work, progress=None, before=None):
+    """The records of several sets of runs, [(settings, inputs), ...], flown together: every batch
+    of every set is started at once, in worker processes where there are any, and the records
+    are the same whatever the number of workers. progress(done, total) counts all the runs;
+    before(i) is called as the records of set i come to be waited for."""
+    groups = [[batch_of(s, first) for first in range(0, s.runs + 1, s.batch)] for s, _ in work]
+    start = parallel.submit if sum(len(g) for g in groups) > 1 else parallel.here
+    pending = [[start(_fly_batch, vehicle, s, inputs, ids) for ids in group]
+               for (s, inputs), group in zip(work, groups)]
+    total, done, out = sum(s.runs + 1 for s, _ in work), 0, []
+    try:
+        for i, (group, parts) in enumerate(zip(groups, pending)):
+            if before:
+                before(i)
+            slim = []
+            for ids, part in zip(group, parts):
+                slim.append(part.result())
+                done += len(ids)
+                if progress:
+                    progress(done, total)
+            out.append(Record.join(slim))
+    except BaseException:
+        for parts in pending:
+            parallel.abandon(parts)
+        raise
+    return out
+
+
 def fly(vehicle, s, inputs, progress=None):
     """Fly the runs a batch at a time and keep the slim record of them."""
-    total = s.runs + 1
-    parts = []
-    for first in range(0, total, s.batch):
-        ids = batch_of(s, first)
-        batch = make_batch(vehicle, s, inputs, ids)
-        batch.inputs = inputs
-        parts.append(_slim(vehicle, s, batch, batch.run()))
-        if progress:
-            progress(int(ids[-1]) + 1, total)
-    return Record.join(parts)
+    return fly_all(vehicle, [(s, inputs)], progress)[0]
 
 
 def apply_bias(inputs, bias):

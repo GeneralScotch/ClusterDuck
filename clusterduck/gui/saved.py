@@ -21,12 +21,17 @@ OPENED = os.path.join(FOLDER, "opened")   # where opened simulations are unpacke
 VERSION = 1
 CURVE_TYPES = (".eng", ".rse")
 DESIGN_KEYS = ("config", "motor")         # owned by the Design tab
+# kept in this computer's preferences, not in a file: the speed is about the computer, and the
+# OhDuck tab's detail about how long its user will wait
+MACHINE_KEYS = ("speed", "search_detail")
 _INSIDE = "simulation.json"
 
 
 def settings_of(form):
-    """The parts of the form a settings file keeps: everything but the design's own choices."""
-    return {key: value for key, value in form.items() if key not in DESIGN_KEYS}
+    """The parts of the form a settings file keeps: everything but the design's own choices and
+    what is about the computer it is on (a file may be opened on another)."""
+    return {key: value for key, value in form.items()
+            if key not in DESIGN_KEYS and key not in MACHINE_KEYS}
 
 
 def _document(kind, form, **extra):
@@ -72,7 +77,7 @@ def apply_settings(saved, defaults, motors):
     """
     form, notes = dict(defaults), []
     for key, default in defaults.items():
-        if key in DESIGN_KEYS or key not in saved:
+        if key in DESIGN_KEYS or key in MACHINE_KEYS or key not in saved:
             continue
         value = saved[key]
         if key == "fail_motor":

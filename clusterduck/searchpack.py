@@ -33,11 +33,25 @@ GROUND = 6000.0           # m each way of terrain the flights are flown down ont
 DRIFT_SPEEDS = (2.0, 5.0, 8.0, 11.0)  # m/s at the ground, of the wind fallback
 DRIFT_EACH = 24           # runs for each speed
 FAST = 40.0               # m/s: faster than this, there will be no rocket lying on the grass
+PACK_RUNS = {1: 400, 2: 300}  # runs for each case at the standard detail, by stages (or 200)
 
 
-def runs_for(vehicle, asked=None):
-    """The runs flown for each case: fewer for the designs with many stages, which are slow."""
-    return int(asked) if asked else {1: 400, 2: 300}.get(vehicle.n_stages, 200)
+def scaled(runs, detail=None):
+    """runs at a level of detail (runs counted without run 0, as everywhere)."""
+    return int(round(runs * ohduck.DETAIL[ohduck.detail_level(detail) - 1]))
+
+
+def runs_for(vehicle, asked=None, detail=None):
+    """The runs flown for each case: fewer for the designs with many stages, which are slow. A
+    number asked for is flown as it is, whatever the detail."""
+    if asked:
+        return int(asked)
+    return scaled(PACK_RUNS.get(vehicle.n_stages, 200), detail)
+
+
+def drift_each(detail=None):
+    """The runs of the wind fallback for each speed."""
+    return scaled(DRIFT_EACH, detail)
 
 
 def site_of(settings):
@@ -272,27 +286,29 @@ class Pack:
 
 
 def build(vehicle, settings, folder, name, runs=None, when="", source=None, say=None,
-          progress=None, heights=None, post=None):
+          progress=None, heights=None, post=None, detail=None):
     """Make the search pack of a design for the weather in the settings: every way its recovery
     could fail. progress(done, total) counts the runs; heights and post fetch the terrain and
-    OpenStreetMap (given by the tests). Returns the page's path."""
+    OpenStreetMap (given by the tests); detail is the level of detail (ohduck.DETAIL). Returns
+    the page's path."""
     say = say or (lambda text: None)
     site = site_of(settings)
-    runs = runs_for(vehicle, runs)
+    runs = runs_for(vehicle, runs, detail)
+    each = drift_each(detail)
     cases = ohduck.cases(vehicle)
     drifting = [v for case in cases for v in ohduck.variants(vehicle, settings, case)]
     ground = ground_for(site, say, heights)
     count = _Progress(len(cases) * (runs + 1)
-                      + len(drifting) * ohduck.drift_runs(DRIFT_SPEEDS, DRIFT_EACH), progress)
+                      + len(drifting) * ohduck.drift_runs(DRIFT_SPEEDS, each), progress)
 
-    records = []
-    for i, case in enumerate(cases):
-        say(f"Case {i + 1} of {len(cases)}: {case.name}")
-        records.append(ohduck.study(vehicle, settings, case, runs, ground, tag=i,
-                                    progress=count.part()))
+    # every case is started at once; the cases do not depend on one another
+    work = [ohduck.prepare(vehicle, settings, case, runs, ground, tag=i)
+            for i, case in enumerate(cases)]
+    records = ohduck.fly_all(vehicle, work, count.part(), lambda i: say(
+        f"Case {i + 1} of {len(cases)}: {cases[i].name}"))
     apogee = float(np.nanmedian(records[0]["apogee"][1:]))
     say("The wind fallback: how far each case drifts for a wind measured at the ground")
-    drifts = ohduck.drift_fallback(vehicle, settings, drifting, apogee, DRIFT_SPEEDS, DRIFT_EACH,
+    drifts = ohduck.drift_fallback(vehicle, settings, drifting, apogee, DRIFT_SPEEDS, each,
                                    progress=count.part())
     fallback = [{"name": case.name, "bodies": drift} for case, drift in zip(drifting, drifts)]
 
@@ -319,12 +335,12 @@ def build(vehicle, settings, folder, name, runs=None, when="", source=None, say=
 
 
 def search(vehicle, settings, case, folder, name, runs=None, when="", fix=None, say=None,
-           progress=None, heights=None, post=None):
+           progress=None, heights=None, post=None, detail=None):
     """Map where to look after one failure. fix is (east, north, height, time) of the last
     known position, if there is one. Returns the page's path and the case's maps."""
     say = say or (lambda text: None)
     site = site_of(settings)
-    runs = runs_for(vehicle, runs)
+    runs = runs_for(vehicle, runs, detail)
     ground = ground_for(site, say, heights)
     say(f"Flying: {case.name}")
     record = ohduck.study(vehicle, settings, case, runs, ground, fix, tag=1, progress=progress)

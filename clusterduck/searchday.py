@@ -19,15 +19,16 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import (animation, basemap, cli, evidence, offlinepage, ohduck, searchmap, searchpack,
-               timeline)
+from . import (animation, basemap, cli, evidence, offlinepage, ohduck, parallel, searchmap,
+               searchpack, timeline)
 from .replay import Source
 
 # runs flown for what is on screen: one batch of the engine, fewer for staged designs, which
-# are slower; and the runs added when few match what was seen
+# are slower; and the runs added when few match what was seen. Both at the standard detail
+# (searchpack.DETAIL)
 LIVE_RUNS = {1: 249, 2: 149}
 EXTRA_RUNS = {1: 499, 2: 249}
-PLANNED_RUNS = 99
+PLANNED_RUNS = 99   # only for the timeline, so the same at every detail
 GPS = "gps_fix"       # the one observation that moves the start of the flights
 FAR = 50_000.0        # m: a position further than this from the pad is a typing slip
 ALL_KINDS = (GPS, *evidence.KINDS)
@@ -35,6 +36,12 @@ NAMES = {GPS: "Last GPS fix", **evidence.NAMES}
 BEARINGS = {"n": 0, "ne": 45, "e": 90, "se": 135, "s": 180, "sw": 225, "w": 270, "nw": 315,
             "north": 0, "north-east": 45, "east": 90, "south-east": 135, "south": 180,
             "south-west": 225, "west": 270, "north-west": 315}
+
+
+def live_runs(stages, detail=None):
+    """(runs flown for what is on screen, runs added when few match) at a level of detail."""
+    return (searchpack.scaled(LIVE_RUNS.get(stages, 99), detail),
+            searchpack.scaled(EXTRA_RUNS.get(stages, 199), detail))
 
 
 def parse_position(text, site):
@@ -145,7 +152,8 @@ class Segment:
 
 class Search:
     def __init__(self, name, vehicle, settings, ground=None, base=None, source=None, when="",
-                 cases=None, records=None, planned=None, pack_runs=0, folder="", pack=False):
+                 cases=None, records=None, planned=None, pack_runs=0, folder="", pack=False,
+                 detail=None):
         self.name, self.vehicle, self.settings = name, vehicle, settings
         self.ground, self.base, self.source, self.when = ground, base, source, when
         self.site = searchpack.site_of(settings)
@@ -156,9 +164,7 @@ class Search:
         self.folder = folder          # the pack folder, or where results go
         self.planned = planned
         self.timeline = None if planned is None else timeline.build(vehicle, planned)
-        stages = vehicle.n_stages
-        self.runs = LIVE_RUNS.get(stages, 99)
-        self.extra_runs = EXTRA_RUNS.get(stages, 199)
+        self.set_detail(detail)
         self.marks = {}               # event key -> ohduck.Mark, times on the user's clock
         self.fall = "either"
         self.observations = []        # dicts, times on the user's clock
@@ -173,8 +179,14 @@ class Search:
 
     # --- making one -----------------------------------------------------------
 
+    def set_detail(self, detail):
+        """How many runs are flown from now on (ohduck.DETAIL). The runs a search pack holds stay
+        as they were made."""
+        self.detail = ohduck.detail_level(detail)
+        self.runs, self.extra_runs = live_runs(self.vehicle.n_stages, self.detail)
+
     @classmethod
-    def from_pack(cls, path):
+    def from_pack(cls, path, detail=None):
         """Open a search pack (its folder or pack.npz). Raises ValueError if it cannot be read."""
         pack = searchpack.Pack.load(path)
         vehicle = pack.vehicle()
@@ -182,7 +194,7 @@ class Search:
         folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
         out = cls(pack.name, vehicle, pack.settings, pack.ground, pack.base, pack.source,
                   pack.when, pack.cases, records, records.get("planned", pack.records[0]),
-                  pack.runs, folder, pack=True)
+                  pack.runs, folder, pack=True, detail=detail)
         out.fly()
         return out
 
@@ -192,12 +204,16 @@ class Search:
         weather and terrain it needs, and flying the planned flight. Raises ValueError or OSError
         if it cannot be set up."""
         say = say or (lambda text: None)
+        if getattr(args, "speed", None):
+            parallel.set_speed(args.speed)
+        parallel.set_workers(getattr(args, "workers", None))
         say("Reading the design")
         rocket, vehicle = cli.load_vehicle(args)
         source = Source.of(args)
         settings = cli.flight_settings(args, rocket, vehicle, folder, say)
         ground = searchpack.ground_for(searchpack.site_of(settings), say, heights)
-        out = cls(name, vehicle, settings, ground, None, source, when, folder=folder)
+        out = cls(name, vehicle, settings, ground, None, source, when, folder=folder,
+                  detail=getattr(args, "search_detail", None))
         say("Flying the flight as planned")
         out.planned = ohduck.study(vehicle, settings, out.cases[0], PLANNED_RUNS, ground,
                                    progress=progress)
@@ -220,7 +236,7 @@ class Search:
         """What decides which flights are needed (the rest only weighs them)."""
         marks = {k: m.to_dict() for k, m in self.flight_marks().items()
                  if m.state != ohduck.PLANNED}
-        return json.dumps([marks, self.fall, self.fix(), self.bias()], sort_keys=True)
+        return json.dumps([marks, self.fall, self.fix(), self.bias(), self.runs], sort_keys=True)
 
     def seen_key(self):
         """Everything that decides the weights."""

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import parallel
 from .flight import BELOW_BURNOUT, NEVER, OWN_BURNOUT, PAD, Batch, ignition_plan
 from .weather import correlated_noise, make_field, reference_wind
 
@@ -350,32 +351,58 @@ def make_batch(vehicle, s, inputs, ids):
     return Batch(vehicle, inputs, table, make_field(s, inputs, ids), s, ids)
 
 
+def _fly_batch(vehicle, s, inputs, ids):
+    """What a worker does: one batch, flown from start to finish."""
+    return make_batch(vehicle, s, inputs, ids).run()
+
+
+class PendingStudy:
+    """A study whose batches have been started, in worker processes where there are any. The
+    batches are the same whatever the number of workers, so the answer is too."""
+
+    def __init__(self, vehicle, s, spread=True):
+        """spread: whether the batches may go to workers; a lone batch that is waited for at
+        once has nothing to run beside, so is better flown here."""
+        self.s = s
+        self.inputs = draw_inputs(vehicle, s)
+        self.ids = [batch_of(s, start) for start in range(0, s.runs + 1, s.batch)]
+        start = parallel.submit if spread else parallel.here
+        self.parts = [start(_fly_batch, vehicle, s, self.inputs, ids) for ids in self.ids]
+
+    def result(self, progress=None):
+        """The study, once every batch is in; progress(done, total) counts the runs as the batches
+        come in, in order."""
+        total, parts = self.s.runs + 1, []
+        try:
+            for ids, part in zip(self.ids, self.parts):
+                parts.append(part.result())
+                if progress:
+                    progress(int(ids[-1]) + 1, total)
+        except BaseException:
+            parallel.abandon(self.parts)
+            raise
+
+        def joined(index, data_index):
+            longest = max(parts, key=lambda p: len(p[index]))[index]
+            out = {}
+            for key in parts[0][data_index]:
+                out[key] = np.concatenate(
+                    [np.pad(p[data_index][key], ((0, 0), (0, len(longest) - len(p[index]))),
+                            constant_values=np.nan) for p in parts], axis=0)
+            return longest, out
+
+        s = self.s
+        longest, records = joined(0, 1)
+        info = {key: np.concatenate([p[2][key] for p in parts]) for key in parts[0][2]}
+        study = Study(s, self.inputs, longest, records, info)
+        if s.descent:
+            study.track_times, study.track = joined(3, 4)
+        study.metrics = compute_metrics(study)
+        return study
+
+
 def run_study(vehicle, s, progress=None):
-    inputs = draw_inputs(vehicle, s)
-    total = s.runs + 1
-    parts = []
-    for start in range(0, total, s.batch):
-        ids = batch_of(s, start)
-        parts.append(make_batch(vehicle, s, inputs, ids).run())
-        if progress:
-            progress(int(ids[-1]) + 1, total)
-
-    def joined(index, data_index):
-        longest = max(parts, key=lambda p: len(p[index]))[index]
-        out = {}
-        for key in parts[0][data_index]:
-            out[key] = np.concatenate(
-                [np.pad(p[data_index][key], ((0, 0), (0, len(longest) - len(p[index]))),
-                        constant_values=np.nan) for p in parts], axis=0)
-        return longest, out
-
-    longest, records = joined(0, 1)
-    info = {key: np.concatenate([p[2][key] for p in parts]) for key in parts[0][2]}
-    study = Study(s, inputs, longest, records, info)
-    if s.descent:
-        study.track_times, study.track = joined(3, 4)
-    study.metrics = compute_metrics(study)
-    return study
+    return PendingStudy(vehicle, s, spread=s.runs + 1 > s.batch).result(progress)
 
 
 def _max(data, mask):
@@ -517,8 +544,29 @@ def recovery_metrics(study):
     return out
 
 
-def breakdown(vehicle, s, runs, progress=None):
-    """Repeat the study with only one source of randomness at a time."""
+class Studies:
+    """Several studies started together: (key, label, settings) for each. result() gives
+    [(key, study)], calling progress(label) as it comes to wait for each."""
+
+    def __init__(self, vehicle, plan):
+        self.items = [(key, label, PendingStudy(vehicle, settings)) for key, label, settings in plan]
+
+    def result(self, progress=None):
+        out = []
+        try:
+            for key, label, pending in self.items:
+                if progress:
+                    progress(label)
+                out.append((key, pending.result()))
+        except BaseException:
+            for _, _, pending in self.items:
+                parallel.abandon(pending.parts)
+            raise
+        return out
+
+
+def start_breakdown(vehicle, s, runs):
+    """Start the study repeated with only one source of randomness at a time."""
     quiet = dict(runs=runs, impulse_sigma=0.0, burn_sigma=0.0, noise_sigma=0.0,
                  misalign_deg=0.0, fail_prob=0.0, force_fail=(), wind_sigma=0.0,
                  wind_dir_sigma=0.0, turbulence=0.0, ignition_sigma=0.0, steady_weather=True,
@@ -536,22 +584,25 @@ def breakdown(vehicle, s, runs, progress=None):
         variants.append(("Misalignment only", dict(misalign_deg=s.misalign_deg)))
     if s.separation_sigma > 0:
         variants.append(("Separation timing only", dict(separation_sigma=s.separation_sigma)))
-    out = []
-    for label, extra in variants:
-        if progress:
-            progress(label)
-        out.append((label, run_study(vehicle, replace(s, **{**quiet, **extra}))))
-    return out
+    return Studies(vehicle, [(label, label, replace(s, **{**quiet, **extra}))
+                             for label, extra in variants])
+
+
+def breakdown(vehicle, s, runs, progress=None):
+    """Repeat the study with only one source of randomness at a time."""
+    return start_breakdown(vehicle, s, runs).result(progress)
+
+
+def start_sweep(vehicle, s, sigmas, runs):
+    """Start the full study repeated at several ignition scatter levels."""
+    return Studies(vehicle, [(sigma, f"ignition scatter {sigma * 1000:.0f} ms",
+                              replace(s, ignition_sigma=sigma, runs=runs, descent=False))
+                             for sigma in sigmas])
 
 
 def sweep(vehicle, s, sigmas, runs, progress=None):
     """Repeat the full study at several ignition scatter levels."""
-    out = []
-    for sigma in sigmas:
-        if progress:
-            progress(f"ignition scatter {sigma * 1000:.0f} ms")
-        out.append((sigma, run_study(vehicle, replace(s, ignition_sigma=sigma, runs=runs, descent=False))))
-    return out
+    return start_sweep(vehicle, s, sigmas, runs).result(progress)
 
 
 def correlation(x, y):

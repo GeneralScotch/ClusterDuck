@@ -25,7 +25,12 @@ The site is not set here: pick it with *Launch site* under Essentials on the [Si
 
 ## What is sent over the internet
 
-Forecasts and soundings are downloaded when the run starts. The site and time (or the station) are sent to the weather service; **nothing about the rocket is**. What arrives is saved as `weather.json` in the results folder and reused for the same request, unless you tick *Download again*.
+Forecasts and soundings are downloaded when the run starts. The site and time (or the station) are sent to the weather service; **nothing about the rocket is**. What arrives is saved as `weather.json` in the results folder, and also kept in ClusterDuck's settings folder (`weather` inside `%APPDATA%\ClusterDuck`), so changing the design or its settings and running again does not download the same weather twice. A kept download is used again for the same source, model, date and hour, and site (to about 10 m).
+
+- **Past forecasts and balloon soundings** never change, so a kept one is used without asking.
+- **Live forecasts and ensembles** do change. When one is already kept for the run, a window says how old it is and asks whether to download a fresh one: *Yes* downloads, *No* flies the kept one, *Cancel* does not run. With *Download again* ticked the window is not shown and a fresh forecast is always downloaded. A live forecast is deleted from the settings folder a week after its launch time.
+
+A launch time left blank means the hour the run starts, so a kept forecast is only found again within the same hour. Type a launch time to keep using one forecast for several runs.
 
 ## Reading the result
 

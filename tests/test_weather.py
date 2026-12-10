@@ -11,8 +11,10 @@ import math
 import os
 import sys
 import tempfile
+import types
 import unittest
 import urllib.parse
+from unittest import mock
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -393,22 +395,177 @@ class Downloads(unittest.TestCase):
 
     def test_a_download_is_kept_and_reused(self):
         request, when = self.request()
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as store:
             service, said = Service(when), []
-            first, _ = wd.obtain(request, folder, [], say=said.append, get=service, now=NOW)
+            first, _ = wd.obtain(request, folder, [], say=said.append, get=service, now=NOW,
+                                 store=store)
             asked = len(service.urls)
-            again, elevation = wd.obtain(request, folder, [], say=said.append, get=service, now=NOW)
+            again, elevation = wd.obtain(request, folder, [], say=said.append, get=service,
+                                         now=NOW, store=store)
             self.assertEqual(len(service.urls), asked)
             self.assertIn("already saved", said[-1])
+            self.assertIn("under a minute ago", said[-1])
             np.testing.assert_allclose(again.profiles[0].east, first.profiles[0].east, atol=1e-4)
             self.assertEqual((again.source, elevation), (first.source, 100.0))
-            wd.obtain(request, folder, [], refresh=True, say=said.append, get=service, now=NOW)
+            wd.obtain(request, folder, [], refresh=True, say=said.append, get=service, now=NOW,
+                      store=store)
             self.assertEqual(len(service.urls), 2 * asked)
             saved = os.path.join(folder, wd.SAVED)
             with tempfile.TemporaryDirectory() as other:
                 reread, _ = wd.obtain(wd.Request("saved", file=saved), other, [])
                 self.assertEqual(reread.source, first.source)
                 self.assertTrue(os.path.isfile(os.path.join(other, wd.SAVED)))
+
+    def test_a_download_is_shared_between_results_folders(self):
+        request, when = self.request()
+        with (tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second,
+              tempfile.TemporaryDirectory() as store):
+            service, said = Service(when), []
+            wd.obtain(request, first, [], say=said.append, get=service, now=NOW, store=store)
+            asked = len(service.urls)
+            later = NOW + dt.timedelta(hours=5, minutes=12)
+            weather, elevation = wd.obtain(request, second, [], say=said.append, get=service,
+                                           now=later, store=store)
+            self.assertEqual(len(service.urls), asked)  # nothing was downloaded
+            self.assertIn("kept from an earlier run", said[-1])
+            self.assertIn("5 h 12 min ago", said[-1])
+            self.assertIn("--weather-refresh", said[-1])  # a live forecast says how to renew it
+            self.assertEqual(elevation, 100.0)
+            self.assertTrue(os.path.isfile(os.path.join(second, wd.SAVED)))  # the folder has it too
+            # a new download goes to the store, and the next folder gets that one
+            wd.obtain(request, second, [], refresh=True, say=said.append, get=service, now=later,
+                      store=store)
+            self.assertEqual(len(service.urls), 2 * asked)
+            with tempfile.TemporaryDirectory() as third:
+                newer, _ = wd.obtain(request, third, [], say=said.append, get=service, now=later,
+                                     store=store)
+            self.assertEqual(newer.fetched, f"{later:%Y-%m-%d %H:%M} UTC")
+            self.assertEqual(len(service.urls), 2 * asked)
+
+    def test_a_different_request_is_not_taken_for_a_kept_one(self):
+        request, when = self.request()
+        with tempfile.TemporaryDirectory() as store:
+            wd.keep(request, wd.Advanced((wx.standard_profile(),), "a", f"{NOW:%Y-%m-%d %H:%M} UTC"),
+                    100.0, store, NOW)
+            near = wd.Request(**{**request.__dict__, "latitude": 52.90004})  # about 4 m away
+            far = wd.Request(**{**request.__dict__, "latitude": 52.91})
+            other_hour = wd.Request(**{**request.__dict__, "time": f"{when + dt.timedelta(hours=1):%Y-%m-%d %H}:00"})
+            other_model = wd.Request(**{**request.__dict__, "model": "gfs"})
+            self.assertIsNotNone(wd.stored_forecast(request, store, NOW))
+            self.assertIsNotNone(wd.stored_forecast(near, store, NOW))
+            for different in (far, other_hour, other_model):
+                self.assertIsNone(wd.stored_forecast(different, store, NOW))
+
+    def test_only_live_forecasts_are_asked_about(self):
+        with tempfile.TemporaryDirectory() as store:
+            for source, hours in (("forecast", 20), ("ensemble", 20), ("past", -2000)):
+                request, when = self.request(source, hours=hours)
+                self.assertIsNone(wd.stored_forecast(request, store, NOW))  # nothing kept yet
+                service = Service(when)
+                wd.obtain(request, tempfile.mkdtemp(dir=store), [], say=lambda text: None,
+                          get=service, now=NOW, store=store)
+                asked = len(service.urls)
+                weather, age = wd.stored_forecast(request, store, NOW + dt.timedelta(hours=3)) or (None, None)
+                if source == "past":
+                    self.assertIsNone(weather)  # never changes: reused without asking
+                else:
+                    self.assertEqual(age, dt.timedelta(hours=3))
+                wd.obtain(request, tempfile.mkdtemp(dir=store), [], say=lambda text: None,
+                          get=service, now=NOW, store=store)
+                self.assertEqual(len(service.urls), asked, source)  # all three are reused
+
+    def test_a_damaged_kept_file_is_downloaded_again(self):
+        request, when = self.request()
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as store:
+            service = Service(when)
+            wd.obtain(request, folder, [], say=lambda text: None, get=service, now=NOW, store=store)
+            asked = len(service.urls)
+            for name in os.listdir(store):
+                with open(os.path.join(store, name), "w", encoding="utf-8") as handle:
+                    handle.write('{"clusterduck_weather": 1, "memb')  # cut off
+            os.remove(os.path.join(folder, wd.SAVED))
+            self.assertIsNone(wd.stored_forecast(request, store, NOW))
+            wd.obtain(request, folder, [], say=lambda text: None, get=service, now=NOW, store=store)
+            self.assertEqual(len(service.urls), 2 * asked)
+            self.assertIsNotNone(wd.stored_forecast(request, store, NOW))  # mended
+
+    def test_an_old_results_folder_feeds_the_store(self):
+        request, when = self.request()
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as store:
+            service, said = Service(wd.parse_time(request.time), ), []
+            wd.obtain(request, folder, [], say=said.append, get=service, now=NOW,
+                      store=tempfile.mkdtemp(dir=store))  # as an earlier version left it
+            asked = len(service.urls)
+            wd.obtain(request, folder, [], say=said.append, get=service, now=NOW, store=store)
+            self.assertEqual(len(service.urls), asked)
+            self.assertIn("already saved", said[-1])
+            self.assertIsNotNone(wd.stored_forecast(request, store, NOW))
+
+    def test_old_live_forecasts_are_deleted_but_not_past_ones(self):
+        weather = wd.Advanced((wx.standard_profile(),), "a", f"{NOW:%Y-%m-%d %H:%M} UTC")
+        with tempfile.TemporaryDirectory() as store:
+            def keep(source, days):
+                when = NOW + dt.timedelta(days=days)
+                request = wd.Request(source, "auto", f"{when:%Y-%m-%d %H}:00", 52.9, -1.2)
+                wd.keep(request, weather, 100.0, store, NOW)
+                return request
+
+            gone = [keep("forecast", -8), keep("ensemble", -9)]
+            kept = [keep("forecast", -6), keep("forecast", 2), keep("past", -400)]
+            leftover = os.path.join(store, "forecast_2026060100_0.json.123.part")
+            with open(leftover, "w", encoding="utf-8") as handle:
+                handle.write("{")
+            os.utime(leftover, (0, 0))
+            wd.keep(kept[0], weather, 100.0, store, NOW)
+            self.assertFalse(os.path.exists(leftover))
+            self.assertEqual(len(os.listdir(store)), len(kept))
+            for request in gone:
+                self.assertIsNone(wd._stored(request, store))
+            for request in kept:
+                self.assertIsNotNone(wd._stored(request, store))
+
+    def test_a_store_that_cannot_be_written_does_not_fail_a_run(self):
+        request, when = self.request()
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as parent:
+            blocked = os.path.join(parent, "file")
+            with open(blocked, "w", encoding="utf-8") as handle:
+                handle.write("not a folder")
+            weather, _ = wd.obtain(request, folder, [], say=lambda text: None, get=Service(when),
+                                   now=NOW, store=blocked)
+            self.assertIn("forecast", weather.source)
+            self.assertTrue(os.path.isfile(os.path.join(folder, wd.SAVED)))
+
+    def test_ages_are_worded_for_people(self):
+        for minutes, words in ((0, "under a minute"), (1, "1 minute"), (45, "45 minutes"),
+                               (60, "1 h 0 min"), (5 * 60 + 12, "5 h 12 min"),
+                               (47 * 60 + 59, "47 h 59 min"), (50 * 60, "2 days 2 h")):
+            self.assertEqual(wd.age_text(dt.timedelta(minutes=minutes)), words)
+        self.assertEqual(wd.age_text(dt.timedelta(minutes=-5)), "under a minute")  # a clock set back
+        self.assertEqual(wd.parse_fetched("2026-06-14 09:00 UTC"), NOW)
+        self.assertIsNone(wd.parse_fetched(""))
+        self.assertIsNone(wd.parse_fetched("yesterday"))
+
+    def test_the_window_asks_about_a_kept_forecast(self):
+        request, when = self.request()
+        design = types.SimpleNamespace(conditions={"latitude": 52.9, "longitude": -1.2})
+        form = jobs.default_form()
+        form.update(weather="advanced", weather_source="forecast", lat="52.9", lon="-1.2",
+                    launch_date=f"{when:%Y-%m-%d %H}:00")
+        arguments = jobs.run_arguments("d.ork", [], form, "out")
+        args = jobs.parse_options(arguments)
+        with tempfile.TemporaryDirectory() as store, mock.patch.dict(
+                os.environ, {"CLUSTERDUCK_CONFIG_DIR": store}):
+            now = NOW + dt.timedelta(hours=2)
+            self.assertIsNone(jobs.stored_forecast(args, design, now))  # nothing kept
+            wd.keep(request, wd.Advanced((wx.standard_profile(),), "a",
+                                         f"{NOW:%Y-%m-%d %H:%M} UTC"), 100.0, now=NOW)
+            found = jobs.stored_forecast(args, design, now)
+            self.assertEqual((found[0], found[2]), (request, dt.timedelta(hours=2)))
+            args.weather_refresh = True  # "Download again" is ticked: no question
+            self.assertIsNone(jobs.stored_forecast(args, design, now))
+            form["weather"] = "basic"  # a model that downloads nothing: no question
+            self.assertIsNone(jobs.stored_forecast(jobs.parse_options(
+                jobs.run_arguments("d.ork", [], form, "out")), design, now))
 
     def test_sounding_time_and_station(self):
         self.assertEqual(wd.nearest_station(52.9, -1.2), "03354")

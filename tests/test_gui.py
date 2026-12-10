@@ -863,6 +863,167 @@ class AnimationScreen(unittest.TestCase):
         prefs.save(graphics={})
 
 
+@unittest.skipUnless(HAVE_SCREEN, "needs a display")
+class OhDuckDetail(unittest.TestCase):
+    """The slider on the OhDuck tab, from fast to detailed."""
+
+    def setUp(self):
+        from clusterduck.gui import prefs
+        from clusterduck.gui.app import App
+
+        prefs.save(search_detail=None)
+        self.app = App()
+        self.errors = []
+        self.app.report_callback_exception = lambda *error: self.errors.append(error)
+
+    def tearDown(self):
+        self.app.destroy()
+        self.assertEqual(self.errors, [])
+
+    def pump(self, seconds, until):
+        end = time.time() + seconds
+        while time.time() < end and not until():
+            self.app.update()
+            time.sleep(0.02)
+
+    def test_it_stops_at_the_levels_is_remembered_and_flies_again(self):
+        from clusterduck import searchday
+        from clusterduck.gui import prefs
+
+        tab = self.app.ohduck
+        self.assertEqual(tab.detail, 1)
+        self.assertIn("250 runs a search, 400 a pack case", tab.detail_note.cget("text"))
+        tab.detail_scale.set(2.4)
+        self.app.update()
+        self.assertEqual(float(tab.detail_scale.get()), 2.0)
+        self.assertEqual(tab.detail, 2)
+        self.assertEqual(prefs.load()["search_detail"], 2)
+        self.assertIn("500 runs a search, 800 a pack case", tab.detail_note.cget("text"))
+        self.assertEqual(self.app.form()["search_detail"], 2)
+
+        args = cli.build_parser().parse_args([os.path.join(jobs.EXAMPLES, "starter_G80T.ork")])
+        rocket, vehicle = cli.load_vehicle(args)
+        search = searchday.Search("starter", vehicle, cli.flight_settings(
+            args, rocket, vehicle, CONFIG.name), detail=tab.detail)
+        search.timeline = {}  # as though set up
+        tab.search, flown = search, []
+        tab._changed = lambda: flown.append(tab.search.runs)
+        tab.detail_scale.set(4)
+        self.pump(3, lambda: flown)
+        self.assertEqual(flown, [1992])
+        self.assertEqual(search.detail, 4)
+        self.assertIn("2,000 runs a search, 3,200 a pack case", tab.detail_note.cget("text"))
+
+
+class ForecastQuestion(unittest.TestCase):
+    """The question asked before a run that would fly a forecast an earlier run kept."""
+
+    def setUp(self):
+        import datetime as dt
+
+        from clusterduck import weather as wx, weatherdata as wd
+        from clusterduck.gui.app import App
+
+        self.wd, self.wx = wd, wx
+        self.app = App()
+        self.app.withdraw()
+        self.errors = []
+        self.app.report_callback_exception = lambda *error: self.errors.append(error)
+        self.app.design.import_design(jobs.EXAMPLE)
+        self.tab = self.app.simulate
+        launch = wd.utc_now() + dt.timedelta(days=1)
+        self.form = jobs.default_form()
+        self.form.update(weather="advanced", weather_source="forecast", lat="52.9", lon="-1.2",
+                         launch_date=f"{launch:%Y-%m-%d %H}:00")
+        self.arguments = jobs.run_arguments(jobs.EXAMPLE, [], self.form, self.tab.out.get())
+        rocket = self.app.design.vehicle.rocket
+        self.request = cli.weather_request(jobs.parse_options(self.arguments), rocket)
+        fetched = wd.utc_now() - dt.timedelta(hours=3, minutes=12)
+        self.kept = wd.Advanced((wx.standard_profile(),), "Met Office UKV 2 km forecast (test)",
+                                f"{fetched:%Y-%m-%d %H:%M} UTC")
+        wd.keep(self.request, self.kept, 100.0)
+
+    def tearDown(self):
+        os.remove(os.path.join(self.wd.store_folder(), self.wd._store_name(self.request)))
+        self.app.destroy()
+        self.assertEqual(self.errors, [])
+
+    def run_with(self, answer):
+        """Press Run, answering the question with answer; returns (what was asked, the
+        arguments of the job started or None)."""
+        from unittest import mock
+
+        from clusterduck.gui import forecast_age, simulate_tab
+
+        started = []
+
+        def job(arguments):
+            started.append(arguments)
+            raise OSError("stopped by the test")
+
+        with (mock.patch.object(self.app, "form", return_value=self.form),
+              mock.patch.object(forecast_age.messagebox, "askyesnocancel",
+                                return_value=answer) as asked,
+              mock.patch.object(simulate_tab.jobs, "Job", job),
+              mock.patch.object(simulate_tab.messagebox, "showerror")):
+            self.tab.run()
+        return asked, (started[0] if started else None)
+
+    def test_it_says_how_old_the_forecast_is(self):
+        asked, _ = self.run_with(False)
+        title, text = asked.call_args.args
+        self.assertIn("fresh forecast", title)
+        self.assertIn("3 h 12 min", text)
+        self.assertIn("Met Office UKV 2 km forecast (test)", text)
+
+    def test_yes_downloads_a_fresh_one_no_flies_the_kept_one_cancel_stops(self):
+        _, arguments = self.run_with(True)
+        self.assertIn("--weather-refresh", arguments)
+        _, arguments = self.run_with(False)
+        self.assertIsNotNone(arguments)
+        self.assertNotIn("--weather-refresh", arguments)
+        _, arguments = self.run_with(None)
+        self.assertIsNone(arguments)  # no run was started
+
+    def test_ohduck_asks_too_for_a_search_and_for_a_pack(self):
+        from unittest import mock
+
+        from clusterduck.gui import forecast_age
+
+        tab = self.app.ohduck
+        tab.when.delete(0, "end")
+        tab.when.insert(0, self.form["launch_date"])
+        for pack in (False, True):
+            with (mock.patch.object(self.app, "form", return_value=self.form),
+                  mock.patch.object(forecast_age.messagebox, "askyesnocancel",
+                                    return_value=True) as asked):
+                arguments, args = tab._run_options(self.tab.out.get(), pack)
+            self.assertEqual(asked.call_count, 1, pack)
+            self.assertIn("--weather-refresh", arguments)
+            self.assertTrue(args.weather_refresh)
+            with (mock.patch.object(self.app, "form", return_value=self.form),
+                  mock.patch.object(forecast_age.messagebox, "askyesnocancel",
+                                    return_value=False)):
+                arguments, args = tab._run_options(self.tab.out.get(), pack)
+            self.assertNotIn("--weather-refresh", arguments)
+            self.assertFalse(args.weather_refresh)
+            with (mock.patch.object(self.app, "form", return_value=self.form),
+                  mock.patch.object(forecast_age.messagebox, "askyesnocancel",
+                                    return_value=None)):
+                self.assertIsNone(tab._run_options(self.tab.out.get(), pack))
+
+    def test_it_is_not_asked_when_nothing_is_kept_or_a_download_was_asked_for(self):
+        self.form["weather_refresh"] = True  # "Download again" is ticked
+        asked, arguments = self.run_with(None)
+        asked.assert_not_called()
+        self.assertIsNotNone(arguments)
+        self.form["weather_refresh"] = False
+        self.form["lat"] = "53.9"  # a site nothing is kept for
+        asked, arguments = self.run_with(None)
+        asked.assert_not_called()
+        self.assertIsNotNone(arguments)
+
+
 class HelpPages(unittest.TestCase):
     """The help topics and the line of help for each setting."""
 
