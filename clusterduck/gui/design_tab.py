@@ -1,4 +1,5 @@
-"""Tab 1: import an OpenRocket design and check what was read from it."""
+"""The design part of the Set up space: import an OpenRocket design and check what was
+read from it."""
 
 from __future__ import annotations
 
@@ -16,30 +17,77 @@ from . import jobs, recent, theme
 from .dropfiles import accept_drops, sort_dropped
 from .finder import FinderDialog
 from .header import LOW_MARGIN
-from .widgets import CardRow, ImageView, Note, Section, Table
+from .widgets import CardRow, Checks, GroupedTable, ImageView, Table
 
 FILE_DEFAULT = "File default"
+
+
+def shown_name(path):
+    """A design as the file box shows it: its name first, then the folder it is in."""
+    return f"{os.path.basename(path)}   \u2014   {os.path.dirname(path)}"
+
+
 CARDS = ("Mass at liftoff", "CG at liftoff", "CP", "Margin at liftoff", "Margin at burnout",
          "Motors")
 
 
+class CurvesPage(ttk.Frame):
+    """The page of thrust curve files beside the settings: most designs never need it."""
+
+    def __init__(self, book):
+        super().__init__(book, padding=8)
+        self.book = book
+        self.body = self
+
+    def show(self, paths):
+        """paths: the files and folders searched before OpenRocket's database, ClusterDuck's
+        own motors folder first; only those the user added count on the page's tab."""
+        added = len([p for p in paths if os.path.normcase(p) != os.path.normcase(jobs.MOTORS)])
+        self.book.tab(self, text=f"Thrust curves ({added} added)" if added else "Thrust curves")
+        count = len(paths)
+        self.badge.configure(text=(f"Searched first: {count} of your own, then OpenRocket's "
+                                   "database" if count else "OpenRocket's database"))
+
+    def set_open(self, opened):
+        if opened:
+            self.book.select(self)
+
+
+def describe_mount(rows):
+    """What the motors of one mount share, for its heading row in the motors table."""
+    def same(index):
+        values = {row[index] for row in rows}
+        return values.pop() if len(values) == 1 else ""
+
+    numbers = f"{rows[0][0]}" if len(rows) == 1 else f"{rows[0][0]}\u2013{rows[-1][0]}"
+    kinds = {row[1] for row in rows}
+    motor = f"{len(rows)} \u00d7 {rows[0][1]}" if len(kinds) == 1 else f"{len(rows)} motors"
+    return (numbers, motor, "", "", same(4), same(5), same(6), same(7))
+
+
 class DesignTab(ttk.Frame):
-    def __init__(self, master, app):
-        super().__init__(master, padding=10)
+    """The top of the Set up space: the design file, the rocket as read, its key numbers and the
+    things to check.  The motors, the rocket's data and the thrust curve files are pages of the
+    notebook beside the settings (book)."""
+
+    def __init__(self, master, app, book):
+        super().__init__(master, padding=(10, 10, 10, 4))
         self.app = app
         self.path = None
         self.vehicle = None
         self.motor_paths = [jobs.MOTORS] if os.path.isdir(jobs.MOTORS) else []
         self.configurations = []
         self._loaded_with = None
+        self._recent = []
         self.columnconfigure(1, weight=1)
-        self.rowconfigure(3, weight=1)  # the drawing takes whatever height is spare
+        self.rowconfigure(2, weight=1)  # the drawing takes whatever height is spare
 
-        # the design file
+        # the design file, with the ones opened lately to pick from
         ttk.Label(self, text="OpenRocket design").grid(row=0, column=0, sticky="w", padx=(0, 10))
-        self.path_text = tk.StringVar()
-        ttk.Entry(self, textvariable=self.path_text, state="readonly").grid(row=0, column=1,
-                                                                           sticky="ew")
+        self.file_box = ttk.Combobox(self, state="readonly", postcommand=self._fill_recent)
+        self.file_box.grid(row=0, column=1, sticky="ew")
+        self.file_box.set("Browse, Find on this computer or Open example, or pick a recent design")
+        self.file_box.bind("<<ComboboxSelected>>", self._recent_picked)
         buttons = ttk.Frame(self)
         buttons.grid(row=0, column=2, sticky="w", padx=(8, 0))
         ttk.Button(buttons, text="Browse…", command=self.browse).pack(side="left")
@@ -48,10 +96,10 @@ class DesignTab(ttk.Frame):
         ttk.Button(buttons, text="Open example…", command=self.open_example).pack(side="left")
 
         # motor choice
-        ttk.Label(self, text="Motor configuration").grid(row=1, column=0, sticky="w", pady=(8, 0),
+        ttk.Label(self, text="Motor configuration").grid(row=1, column=0, sticky="w", pady=(6, 0),
                                                          padx=(0, 10))
         choice = ttk.Frame(self)
-        choice.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        choice.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0))
         self.configuration = tk.StringVar(value=FILE_DEFAULT)
         self.configuration_box = ttk.Combobox(choice, textvariable=self.configuration, width=34,
                                               values=[FILE_DEFAULT], state="readonly")
@@ -64,53 +112,55 @@ class DesignTab(ttk.Frame):
         entry.bind("<Return>", lambda e: self.load())
         ttk.Button(choice, text="Reload", command=self.load).pack(side="left", padx=(8, 0))
 
-        # thrust curves, folded away: most designs never need them
-        self.curves = Section(self, "Thrust curve files")
-        self.curves.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        # what was read: the drawing, the key numbers and the things to check
+        self.drawing = ImageView(self, mode="fit", scrollbars=False, follow_theme=True,
+                                 title="Rocket drawing")
+        self.drawing.canvas.configure(height=theme.px(self, 90))
+        self.drawing.grid(row=2, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.cards = CardRow(self)
+        self.cards.set_titles(CARDS)
+        self.cards.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self.notes = Checks(self)
+        self.notes.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+
+        # the details, as pages beside the settings
+        self.motors = GroupedTable(book, ("#", "Motor", "Mount", "y, z (mm)", "Impulse", "Burn",
+                                          "Ignition", "Thrust data"),
+                                   (50, 100, 230, 110, 90, 70, 75, 260), group=2,
+                                   describe=describe_mount, height=6, horizontal=True)
+        self.info = Table(book, ("Item", "Value"), (180, 700), height=6)
+        book.add(self.motors, text="Motors")
+        book.add(self.info, text="Rocket data")
+
+        # thrust curves: most designs never need them
+        self.curves = CurvesPage(book)
+        book.add(self.curves, text="Thrust curves")
         box = self.curves.body
         box.columnconfigure(0, weight=1)
+        box.rowconfigure(1, weight=1)
+        self.curves.badge = ttk.Label(box, style="Muted.TLabel")
+        self.curves.badge.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
         self.motor_list = tk.Listbox(box, height=2, activestyle="none", relief="flat",
                                      borderwidth=0, highlightthickness=1, font="TkDefaultFont")
         theme.paint(self.motor_list, background="surface", foreground="text",
                     highlightbackground="border", selectbackground="select",
                     selectforeground="select_text")
-        self.motor_list.grid(row=0, column=0, sticky="nsew")
+        self.motor_list.grid(row=1, column=0, sticky="nsew")
         bar = ttk.Scrollbar(box, orient="vertical", command=self.motor_list.yview)
-        bar.grid(row=0, column=1, sticky="ns")
+        bar.grid(row=1, column=1, sticky="ns")
         self.motor_list.configure(yscrollcommand=bar.set)
         self.motor_note = ttk.Label(box, style="Muted.TLabel", text=jobs.motor_note())
-        self.motor_note.grid(row=1, column=0, columnspan=3, sticky="w")
+        self.motor_note.grid(row=2, column=0, columnspan=3, sticky="w")
         side = ttk.Frame(box)
-        side.grid(row=0, column=2, sticky="nw", padx=(8, 0))
+        side.grid(row=1, column=2, sticky="nw", padx=(8, 0))
         ttk.Button(side, text="Add folder…", command=self.add_motor_folder).grid(row=0, column=0,
                                                                                 sticky="ew")
-        ttk.Button(side, text="Add files…", command=self.add_motor_files).grid(row=0, column=1,
-                                                                              sticky="ew", padx=6)
-        ttk.Button(side, text="Remove", command=self.remove_motor_path).grid(row=0, column=2,
+        ttk.Button(side, text="Add files…", command=self.add_motor_files).grid(row=1, column=0,
+                                                                              sticky="ew", pady=4)
+        ttk.Button(side, text="Remove", command=self.remove_motor_path).grid(row=2, column=0,
                                                                             sticky="ew")
         ttk.Button(side, text="Update motors from OpenRocket", command=self.update_motors).grid(
-            row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
-
-        # what was read: the drawing, the key numbers, warnings, then the details
-        self.drawing = ImageView(self, mode="fit", scrollbars=False)
-        self.drawing.grid(row=3, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
-        self.cards = CardRow(self)
-        self.cards.set_titles(CARDS)
-        self.cards.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.notes = Note(self, height=1, auto_bar=True)
-        self.notes.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.details = ttk.Notebook(self)
-        self.details.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-        self.motors = Table(self.details, ("#", "Motor", "Mount", "y, z (mm)", "Impulse", "Burn",
-                                           "Ignition", "Thrust data"),
-                            (30, 90, 190, 110, 90, 70, 75, 260), height=3)
-        self.info = Table(self.details, ("Item", "Value"), (180, 700), height=3)
-        self.details.add(self.motors, text="Motors")
-        self.details.add(self.info, text="All rocket data")
-
-        self.forward = ttk.Button(choice, text="Set up the simulation  ›", state="disabled",
-                                  command=app.show_simulation)
-        self.forward.pack(side="right")
+            row=3, column=0, sticky="ew", pady=(4, 0))
 
         self._show_motor_paths()
         if accept_drops(self.drawing.canvas, self.drop):
@@ -119,6 +169,20 @@ class DesignTab(ttk.Frame):
                                " folders of them can be dropped here too.")
         else:
             self.drawing.clear("Import a design with Browse, Find on this computer or Open example.")
+
+    def _fill_recent(self):
+        self._recent = recent.designs()
+        self.file_box.configure(values=[shown_name(path) for path in self._recent]
+                                or ["(no designs opened yet)"])
+
+    def _recent_picked(self, event=None):
+        index = self.file_box.current()
+        if 0 <= index < len(self._recent) and self._recent[index] != self.path:
+            self.import_design(self._recent[index])
+        elif self.path:
+            self.file_box.set(shown_name(self.path))
+        else:
+            self.file_box.set("")
 
     # --- choosing files ----------------------------------------------------
 
@@ -143,7 +207,7 @@ class DesignTab(ttk.Frame):
 
     def import_design(self, path):
         self.path = os.path.abspath(path)
-        self.path_text.set(self.path)
+        self.file_box.set(shown_name(self.path))
         self.configurations = jobs.list_configurations(self.path)
         self.configuration_box.configure(
             values=[FILE_DEFAULT] + [f"{number}: {name}" for number, name in self.configurations])
@@ -228,9 +292,7 @@ class DesignTab(ttk.Frame):
         self.motor_list.delete(0, "end")
         for path in self.motor_paths:
             self.motor_list.insert("end", path)
-        count = len(self.motor_paths)
-        own = f"{count} of your own, then " if count else ""
-        self.curves.set_badge(own + "OpenRocket's database")
+        self.curves.show(self.motor_paths)
 
     # --- reading the design ------------------------------------------------
 
@@ -308,21 +370,17 @@ class DesignTab(ttk.Frame):
         info.sort(key=lambda row: 0 if row[0] == "Design" else 1 if row[0].startswith("At ") else 2)
         self.info.fill(info)
         self.motors.fill(motors)
+        self.motors.fit()
         self._show_cards(vehicle)
         if warnings:
-            self._say("Check these before trusting the numbers:\n"
-                      + "\n".join(f"•  {jobs.friendly(w)}" for w in warnings), warning=True)
+            count = len(warnings)
+            self.notes.show(f"{count} thing{'' if count == 1 else 's'} to check before trusting "
+                            "the numbers",
+                            "\n".join(f"•  {jobs.friendly(w)}" for w in warnings), warning=True)
         else:
-            self._say("No warnings. Still compare mass, CG and CP with OpenRocket.")
+            self.notes.show("No warnings. Still compare mass, CG and CP with OpenRocket.", "")
         self.drawing.show(buffer.getvalue())
-        self.forward.configure(state="normal")
         recent.add(self.path)
-
-    def _say(self, text, warning=False):
-        """The line under the key numbers, made taller for warnings (it scrolls past four)."""
-        self.notes.warn(warning)
-        self.notes.set(text)
-        self.notes.text.configure(height=min(text.count("\n") + 1, 4))
 
     def _show_cards(self, vehicle):
         summary = vehicle.static_summary()
@@ -339,15 +397,14 @@ class DesignTab(ttk.Frame):
                               f"below {LOW_MARGIN:g} calibre" if low else "static, low angle",
                               warning=low)
         cards["Motors"].show(str(vehicle.n_motors),
-                             vehicle.rocket.config_name or vehicle.rocket.config_id or "")
+                             vehicle.rocket.config_name or "Unnamed configuration")
 
     def _failed(self, message):
         self.vehicle = None
         self.info.fill([])
         self.motors.fill([])
         self.cards.set_titles(CARDS)
-        self._say(f"The design could not be loaded:\n{message}", warning=True)
+        self.notes.show("The design could not be loaded", message, warning=True, opened=True)
         if "Thrust curve files" in message:
             self.curves.set_open(True)
         self.drawing.clear("Nothing to draw")
-        self.forward.configure(state="disabled")

@@ -241,6 +241,31 @@ def detect():
 
 # --- the levels ------------------------------------------------------------------------------
 
+# What a study keeps in memory grows with its runs: measured in December 2026, about 0.4 MB a
+# run for an ascent-only study and about 0.8 MB a run once the descent is flown too, above
+# about 200 MB for the program itself. A rough guide only: a long flight keeps more.
+STUDY_BASE = 200 * 2**20
+RUN_BYTES = 0.4 * 2**20
+RUN_BYTES_DESCENT = 0.8 * 2**20
+
+
+def study_memory(runs, descent=True):
+    """Bytes a study of this many runs may need, roughly."""
+    return int(STUDY_BASE + runs * (RUN_BYTES_DESCENT if descent else RUN_BYTES))
+
+
+def memory_warning(runs, descent, machine):
+    """A sentence if a study of this many runs may need more memory than is free, else None."""
+    if machine.memory is None:
+        return None
+    need = study_memory(runs, descent)
+    if need <= 0.8 * machine.memory:
+        return None
+    return (f"{runs:,} runs may need about {need / 2**30:.1f} GB of memory, and only "
+            f"{machine.memory / 2**30:.1f} GB is free. The computer may slow right down or "
+            "the run may fail; fewer runs, or closing other programs, avoids that.")
+
+
 def memory_limit(machine):
     """The most workers the free memory holds (at least 1); no limit where it cannot be told."""
     if machine.memory is None:

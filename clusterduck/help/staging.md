@@ -14,7 +14,7 @@ If the motors a stage waits for never light, it does not light either, and nothi
 
 ## Air-start settings
 
-On the Simulate tab, under *Ignition*:
+In Set up's settings, under *Ignition*:
 
 - *Air-start delay scatter* and *Chance an air-start fails.* Blank means the same as the pad's, so a single-stage study does not change.
 - *Air-start tilt limit.* A motor is not lit if the rocket is tilted more than this from vertical when it is due, like a flight computer with a tilt lockout. The report counts motors that **did not light** and motors that were **held off** separately.

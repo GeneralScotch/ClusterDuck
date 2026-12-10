@@ -15,7 +15,7 @@ import threading
 from dataclasses import dataclass
 
 from .. import cli  # first: it explains a missing package
-from .. import hardware, ohduck, weatherdata
+from .. import hardware, ohduck, ork, weatherdata
 from ..motordb import default_database
 from ..motors import load_database
 from ..ork import load_xml
@@ -135,7 +135,7 @@ def default_form():
     form["speed"] = hardware.resolve(hardware.DEFAULT, MACHINE).name
     form.update(config="", motor="", no_saved_calibration=False, breakdown=True, descent=True,
                 sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False,
-                search_pack=False)
+                search_pack=False, terrain=True)
     return form
 
 
@@ -212,6 +212,8 @@ def run_arguments(design, motor_paths, form, out):
         arguments.append("--no-breakdown")
     if not form.get("descent", True):
         arguments.append("--no-descent")
+    if not form.get("terrain", True):
+        arguments.append("--no-terrain")
     if form.get("sweep"):
         levels = form.get("sweep_levels", "").replace(",", " ").split()
         for level in levels:
@@ -609,8 +611,8 @@ def list_configurations(path):
         entries = rocket.findall("motorconfiguration")
     except Exception:  # the proper error is reported when the design is loaded
         return []
-    return [(str(i), (c.findtext("name") or "").strip() or c.get("configid") or "")
-            for i, c in enumerate(entries, start=1)]
+    return [(str(i), ork.config_title(rocket, c.get("configid"), c.findtext("name") or "")
+             or c.get("configid") or "") for i, c in enumerate(entries, start=1)]
 
 
 def python_executable():

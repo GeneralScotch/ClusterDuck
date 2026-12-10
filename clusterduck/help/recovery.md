@@ -16,7 +16,7 @@ For each device: its size (diameter, or strip length and width), its drag coeffi
 
 ## Scatter you can add
 
-On the Simulate tab, under *Recovery*: *Ejection delay scatter* (in seconds or as a percentage of each motor's delay), its distribution, and *Chance a charge fails*. They show how sensitive the landing is to a late or missed charge.
+In Set up's settings, under *Recovery*: *Ejection delay scatter* (in seconds or as a percentage of each motor's delay), its distribution, and *Chance a charge fails*. They show how sensitive the landing is to a late or missed charge.
 
 ## In the report
 

@@ -1,4 +1,5 @@
-"""Tab 3: browse finished reports and look at their results, charts and data."""
+"""Space 2, Results: browse finished reports and look at their results, charts, 3D view and
+data."""
 
 from __future__ import annotations
 
@@ -15,9 +16,9 @@ from ..chartdata import REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH
 from ..report import draw_time_chart, figure_landing_heatmap, figure_landing_map, png_bytes
 from . import jobs
 from .tooltip import attach
-from .widgets import CardRow, ImageView, Note, Table, px
+from .theme import S, XS
+from .widgets import CardRow, Checks, ImageView, ResultList, Table, px
 
-SUMMARY, CHARTS, ROCKET, WORST, RUNS, SETTINGS = range(6)
 # (card title, how the headline row it shows begins)
 HEADLINES = (("Apogee, median", "Apogee, median"),
              ("Angle of attack, p95", "Largest angle of attack in boost"),
@@ -34,6 +35,49 @@ SWITCHES = (("Band", (("band", "Band"), ("min_max", "Min to max"))),
                   ("supersonic", f"Supersonic (over Mach {SUPERSONIC_MACH:g})"))),
             ("Landing", (("sigma", "1σ / 2σ areas"),)))
 
+
+
+class ReportList(ttk.Frame):
+    """The reports found, under the name of the design each is of, newest first."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.rows = []
+        self.tree = ttk.Treeview(self, columns=("written",), show="tree headings",
+                                 selectmode="browse", height=10)
+        self.tree.heading("#0", text="Report", anchor="w")
+        self.tree.heading("written", text="Written", anchor="w")
+        self.tree.column("#0", width=px(self, 120), minwidth=px(self, 80), stretch=True)
+        self.tree.column("written", width=px(self, 104), minwidth=px(self, 60), stretch=False)
+        self.tree.tag_configure("design", font=getattr(self.winfo_toplevel(), "heading_font",
+                                                       "TkDefaultFont"))
+        bar = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=bar.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+    def fill(self, rows):
+        """rows: (design, report, written), newest first."""
+        self.rows = [tuple(row) for row in rows]
+        self.tree.delete(*self.tree.get_children())
+        designs = {}
+        for i, (design, name, written) in enumerate(self.rows):
+            if design not in designs:
+                designs[design] = self.tree.insert("", "end", iid=f"d{len(designs)}",
+                                                   text=design or "(no name)", open=True,
+                                                   tags=("design",))
+            self.tree.insert(designs[design], "end", iid=str(i), text=name, values=(written,))
+
+    def selected(self):
+        selection = self.tree.selection()
+        return int(selection[0]) if selection and selection[0].isdigit() else None
+
+    def select(self, index):
+        if self.tree.exists(str(index)):
+            self.tree.selection_set(str(index))
+            self.tree.see(str(index))
 
 
 class ReportsTab(ttk.Frame):
@@ -54,18 +98,28 @@ class ReportsTab(ttk.Frame):
         panes = ttk.PanedWindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True)
 
-        # the list of reports
+        # the list of reports, under their designs, with a box to find one
         left = ttk.Frame(panes, padding=(0, 0, 8, 0))
-        self.list = Table(left, ("Report", "Written"), (170, 120), height=10, sortable=True)
+        find = ttk.Frame(left)
+        find.pack(fill="x", pady=(0, px(self, XS)))
+        ttk.Label(find, text="Find").pack(side="left", padx=(0, px(self, XS)))
+        self.query = tk.StringVar()
+        query_box = ttk.Entry(find, textvariable=self.query, width=8)
+        query_box.pack(side="left", fill="x", expand=True)
+        attach("Show only the reports whose name or design holds these letters.", query_box)
+        self.query.trace_add("write", lambda *a: self.refresh(rescan=False))
+        self.list = ReportList(left)
         self.list.pack(fill="both", expand=True)
         self.list.tree.bind("<<TreeviewSelect>>", self._picked)
         buttons = ttk.Frame(left)
         buttons.pack(fill="x", pady=(8, 0))
-        for i, (text, command) in enumerate((("Open report file…", self.open_file),
-                                             ("Add folder…", self.add_folder),
-                                             ("Refresh", self.refresh))):
-            ttk.Button(buttons, text=text, command=command).grid(row=0, column=i, sticky="ew",
-                                                                 padx=(0 if i == 0 else 4, 0))
+        for i, (text, command, tip) in enumerate((
+                ("Open file…", self.open_file, "Open a report saved anywhere, by its file."),
+                ("Add folder…", self.add_folder, "List the reports in another folder too."),
+                ("Refresh", self.refresh, "Look for new reports again."))):
+            button = ttk.Button(buttons, text=text, command=command, width=0)
+            button.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 4, 0))
+            attach(tip, button)
             buttons.columnconfigure(i, weight=1)
 
         # the chosen report
@@ -109,18 +163,19 @@ class ReportsTab(ttk.Frame):
         page = ttk.Frame(self.pages, padding=6)
         page.columnconfigure(0, weight=1)
         page.rowconfigure(2, weight=1)
-        self.warnings = Note(page, height=3, warning=True)
+        self.warnings = Checks(page, lines=6)
         self.warnings.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         self.warnings.grid_remove()
         self.cards = CardRow(page)
         self.cards.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self.cards.grid_remove()
-        self.headline = Table(page, ("Result", "Value", "Detail"), (310, 90, 340), height=6)
+        self.headline = ResultList(page, ("Result", "Value", "Detail"))
         self.headline.grid(row=2, column=0, sticky="nsew")
         self.pages.add(page, text="Results")
 
     def _show_cards(self, rows):
-        """The few results looked at first, large; the table below has them all."""
+        """The few results looked at first, large. Returns the rows they show, which the list
+        below them leaves out."""
         found = [(title, row) for title, start in HEADLINES
                  for row in [next((r for r in rows if r[0].startswith(start)), None)] if row]
         self.cards.set_titles([title for title, _ in found])
@@ -130,10 +185,24 @@ class ReportsTab(ttk.Frame):
             self.cards.grid()
         else:
             self.cards.grid_remove()
+        return [row for _, row in found]
+
+    def add_view(self, view):
+        """The 3D view of a run of the report, as the page after the charts."""
+        self.view_page = view
+        self.pages.insert(2, view, text="3D view")
+        self.pages.bind("<<NotebookTabChanged>>", lambda e: self._view_shown(), add="+")
+
+    def _view_shown(self):
+        """The report's page changed: the 3D view catches up when shown and stops when left."""
+        if self.pages.select() == str(self.view_page):
+            self.view_page.refresh()
+        else:
+            self.view_page.pause()
 
     def arrow(self, by, widget):
         """Left and right step through the charts, unless the widget in use wants the keys."""
-        if self.pages.index("current") != CHARTS:
+        if self.pages.select() != str(self.charts_page):
             return
         if isinstance(widget, tk.Misc) and widget.winfo_class() in ARROW_USERS:
             return
@@ -169,9 +238,10 @@ class ReportsTab(ttk.Frame):
         self.explanation = ttk.Label(page, justify="left", style="Muted.TLabel")
         self.explanation.grid(row=3, column=0, sticky="ew", pady=6)
         self.explanation.bind("<Configure>", self._wrap)
-        self.picture = ImageView(page, mode="width")
+        self.picture = ImageView(page, mode="width", title="Chart")
         self.picture.grid(row=4, column=0, sticky="nsew")
         self.pages.add(page, text="Charts")
+        self.charts_page = page
         self._set_switches(None, None)
 
     def _build_switches(self, page):
@@ -231,9 +301,15 @@ class ReportsTab(ttk.Frame):
 
     # --- the list ----------------------------------------------------------
 
-    def refresh(self):
-        self.entries = files.find_reports([jobs.RESULTS, *self.extra])
-        self.list.fill((e.name, time.strftime("%Y-%m-%d %H:%M", time.localtime(e.modified)))
+    def refresh(self, rescan=True):
+        """Look for reports again (or only filter those found, while the Find box is typed in)."""
+        if rescan or not hasattr(self, "found"):
+            self.found = files.find_reports([jobs.RESULTS, *self.extra])
+        wanted = self.query.get().strip().lower()
+        self.entries = [e for e in self.found
+                        if not wanted or wanted in e.name.lower() or wanted in e.design.lower()]
+        self.list.fill((e.design, e.name,
+                        time.strftime("%Y-%m-%d %H:%M", time.localtime(e.modified)))
                        for e in self.entries)
         self._mark()
 
@@ -251,7 +327,11 @@ class ReportsTab(ttk.Frame):
 
     def _picked(self, event):
         index = self.list.selected()
-        if index is None:
+        if index is None:  # a design's heading: open its newest report
+            chosen = self.list.tree.selection()
+            reports = self.list.tree.get_children(chosen[0]) if chosen else ()
+            if reports:
+                self.list.tree.selection_set(reports[0])
             return
         path = self.entries[index].path
         if self.report is None or os.path.normcase(path) != os.path.normcase(self.report.path):
@@ -309,13 +389,16 @@ class ReportsTab(ttk.Frame):
             self.actions[2].configure(state="disabled")
 
         if report.warnings:
-            self.warnings.set("Check these before trusting the numbers:\n"
-                              + "\n".join(f"•  {w}" for w in report.warnings))
+            count = len(report.warnings)
+            self.warnings.show(f"{count} thing{'' if count == 1 else 's'} to check before "
+                               "trusting the numbers",
+                               "\n".join(f"•  {jobs.friendly(w)}" for w in report.warnings),
+                               warning=True)
             self.warnings.grid()
         else:
             self.warnings.grid_remove()
-        self.headline.fill(report.headline)
-        self._show_cards(report.headline)
+        in_cards = self._show_cards(report.headline)
+        self.headline.fill([row for row in report.headline if row not in in_cards])
 
         self.charts = report.charts()
         self.chart_box.configure(values=[c[0] for c in self.charts])
@@ -496,7 +579,7 @@ class ReportsTab(ttk.Frame):
 
     def _load_runs(self):
         """runs.csv can be long, so it is read only when its page is opened."""
-        if (self.report is None or self.pages.index("current") != RUNS
+        if (self.report is None or self.pages.select() != str(self.runs)
                 or self._runs_for == self.report.path):
             return
         self._runs_for = self.report.path

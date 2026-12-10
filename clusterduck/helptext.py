@@ -18,12 +18,12 @@ FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "help")
 # (id, title) in the order the topic list shows them
 TOPICS = (
     ("start", "Getting started"),
-    ("design", "The Design tab"),
-    ("simulate", "The Simulate tab"),
+    ("design", "Set up: the design"),
+    ("simulate", "Set up: the settings"),
     ("weather", "Weather"),
-    ("reports", "Reports and charts"),
-    ("animation", "The View tab"),
-    ("ohduck", "OhDuck: finding a lost rocket"),
+    ("reports", "Results and charts"),
+    ("animation", "The 3D view"),
+    ("ohduck", "Recover: finding a lost rocket"),
     ("recovery", "Recovery and descent"),
     ("staging", "Staging and boosters"),
     ("curves", "Thrust curves"),
@@ -62,6 +62,12 @@ SETTINGS = {
     "sweep": "Repeats the study at several ignition scatters, to show how fast the results "
              "worsen as the motors light less together.",
     "sweep_levels": "The ignition scatters to try, in milliseconds, separated by spaces.",
+    "terrain": "With a launch site set, downloads the heights of the land within 6 km of the "
+               "pad (Terrain Tiles; kept in the output folder, so a second run does not download "
+               "again) and lands every run on it, so a hill or valley changes where and how soon "
+               "the rocket comes down. Switched off, or with no site or no internet, the ground "
+               "is flat at the pad's height. A launch altitude you have not set is taken from "
+               "it, with basic weather.",
     # Ignition
     "ignition_sigma": "How far apart in time the motors light, as a standard deviation in "
                       "milliseconds. 0 lights them together. Usual value 50.",
@@ -135,7 +141,7 @@ SETTINGS = {
             "matters when the motors or fins are not symmetric.",
     "site": "Where the rocket is launched from: the design's own site, a UK club field, or a "
             "latitude and longitude typed under Launch. It is separate from the weather model, "
-            "so any model can be flown at any site. It places the landing map, the View tab's "
+            "so any model can be flown at any site. It places the landing map, the 3D view's "
             "ground and OhDuck's maps, and Advanced weather is fetched for it.",
     "lat": "The latitude of the launch site in degrees, north positive. Picking a site under "
            "Essentials fills this in. Blank means the design's, but a design still at "
@@ -179,24 +185,29 @@ SETTINGS = {
     "animation_graphics": "How good the picture is, and which extras it shows. Low is lightest on "
                           "the computer. Switching something off hides only that thing.",
     "animation_again": "Fly the run again and download the map again, replacing this animation.",
+    # Full screen
+    "fullscreen_open": "Show this on the whole screen. Esc or F11 brings you back.",
+    "fullscreen_close": "Leave full screen and go back to the window (Esc or F11).",
+    "animation_full": "Show the replay on the whole screen, with its own play bar. Space plays "
+                      "and pauses, the arrows step between events, and Esc leaves.",
     # OhDuck tab
     "search_pack": "After the study, also make a search pack: a map of where every part would "
                    "come down for every way the recovery could fail, to take to the field on a "
                    "phone. See OhDuck in the help.",
-    "ohduck_design": "Search for the design on the Design tab, with the Simulate tab's weather "
-                     "and rail and the site and time given here.",
+    "ohduck_design": "Search for the design open in Set up, with the weather and rail set "
+                     "there and the site and time given here.",
     "ohduck_open": "Open a search pack made earlier (its pack.npz). Its cases open at once and "
                    "need no network.",
     "ohduck_site": "Where the rocket was launched: a club field from the list, a grid reference, "
-                   "or latitude and longitude. Or the Simulate tab's.",
+                   "or latitude and longitude. Or the one set in Set up.",
     "ohduck_time": "When it flew or will fly, in UTC, such as 2026-07-12 13:00. The weather of "
-                   "that time is then used. Blank uses the Simulate tab's weather.",
+                   "that time is then used. Blank uses the weather set in Set up.",
     "ohduck_prepare": "Make a search pack before the launch: maps for every way the recovery "
                       "could fail, saved as a page that works on a phone with no network.",
     "ohduck_detail": "How many runs are flown. Towards Detailed, more runs give smoother areas "
                      "and more runs that match what was seen, but take longer. It applies to "
                      "what is flown from now on: a search pack keeps the runs it was made with.",
-    "ohduck_view": "Play the run that best fits what is marked and seen, in 3D on the View tab.",
+    "ohduck_view": "Play the run that best fits what is marked and seen, in the 3D view.",
     "ohduck_export": "Save what is on screen as a page for a phone with no network, and as KML "
                      "and GPX.",
     "ohduck_incident": "Save what was marked, what was seen, the maps and where parts were found "
@@ -251,11 +262,12 @@ def settings_list():
         groups.setdefault(entry.group, []).append((entry.label, SETTINGS.get(entry.key, "")))
     extras = {"Monte Carlo": ("breakdown", "sweep", "sweep_levels"), "Ignition": ("fail_motor",),
               "Rocket overrides": ("no_saved_calibration",),
-              "Recovery": ("descent", "search_pack")}
+              "Recovery": ("descent", "search_pack", "terrain")}
     labels = {"breakdown": "Compare the sources of scatter", "sweep": "Sweep ignition scatter",
               "sweep_levels": "Sweep levels", "fail_motor": "Motors forced to fail",
               "no_saved_calibration": "Ignore mass and CG saved by OpenRocket",
-              "descent": "Fly the descent", "search_pack": "Make a search pack too"}
+              "descent": "Fly the descent", "search_pack": "Make a search pack too",
+              "terrain": "Land on the real terrain"}
     for group, keys in extras.items():
         groups[group] += [(labels[key], SETTINGS[key]) for key in keys]
     lines = []

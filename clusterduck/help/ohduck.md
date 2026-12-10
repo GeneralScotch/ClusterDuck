@@ -1,14 +1,14 @@
-# OhDuck: finding a lost rocket
+# Recover: finding a lost rocket
 
-When recovery ducks up, OhDuck! maps where each part most likely is and which squares to search first. It helps you look for a rocket. It does not predict failures or say whether a flight is safe: see [Limits and safety](help:limits).
+**Recover** is OhDuck!'s space. When recovery ducks up, OhDuck! maps where each part most likely is and which squares to search first. It helps you look for a rocket. It does not predict failures or say whether a flight is safe: see [Limits and safety](help:limits).
 
 ## Before the launch: a search pack
 
 Make one while you still have a network.
 
-1. Open the design on the [Design tab](help:design) and set the wind and rail on the [Simulate tab](help:simulate) as for a study.
-2. On this tab pick the **Site**, and type the **Launch (UTC)** time, such as `2026-07-12 13:00`.
-3. Press **Prepare for launch day**. It takes a few minutes, longer for staged designs.
+1. Open the design in [Set up](help:design) and set the wind and rail in its [settings](help:simulate) as for a study.
+2. In **Recover** pick the **Site**, and type the **Launch (UTC)** time, such as `2026-07-12 13:00`.
+3. Press **Prepare for launch day** on the *Before launch* card. It takes a few minutes, longer for staged designs.
 
 With a launch time set and *Weather model* on Auto, the pack flies the forecast ensemble for that time. It covers every way the design's recovery could fail: each charge, parachute and separation failing, a main opening at apogee, a broken shock cord, and nothing opening at all. It also has a **wind fallback**, which is how far each case drifts for a wind measured at the ground, for a day that is not as forecast.
 
@@ -20,11 +20,11 @@ The pack is saved in the `search_pack` folder inside the design's results folder
 
 Try it on your phone with the network off before the day. Some file viewers (the iPhone Files app is one) do not run the moving map: they show the same maps as pictures, which can be searched from just as well.
 
-*Make a search pack too* on the Simulate tab makes one after a study, and `--search-pack` does on the command line.
+*Make a search pack too* in Set up's settings makes one after a study, and `--search-pack` does on the command line.
 
 ## Fast or detailed
 
-The slider at the top right sets how many runs are flown, for a search on the day and for a search pack made from now on:
+The *Fast* to *Detailed* slider, beside the launch time, sets how many runs are flown, for a search on the day and for a search pack made from now on:
 
 | Stop | Runs a search | Runs for each case of a pack |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Each part has its colour. The thick outline holds half the runs, the next 80 % a
 
 - **Export maps…** writes the offline page, KML and GPX of what is on screen.
 - **Save incident record** keeps them, with what you marked and saw, in a dated folder in the design's results folder. When you find a part, add it and save again: the wind your find points to is then remembered for this site, and a box above the timeline can apply it to later searches. It is off unless you tick it.
-- **Best flight in 3D** plays the run that fits best on the [View tab](help:animation).
+- **Best flight in 3D** plays the run that fits best in the [3D view](help:animation).
 
 ## What it leaves out
 

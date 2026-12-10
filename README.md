@@ -21,38 +21,49 @@ python -m pip install -r requirements.txt
 Double-click **`ClusterDuck.pyw`** (or run `python -m clusterduck` with nothing
 after it).
 
-The strip above the tabs shows the loaded design, its motor count and static
-margin at liftoff (flagged below 1 calibre), and has a *Run simulation* button.
-The *File* menu opens designs, including recent ones. *Dark mode* (the box in the
-strip, or the *View* menu) switches to dark greys and is remembered; charts and
-the rocket drawing stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run,
-Ctrl+S / Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 5
-for the tabs, F1 for help.
+The strip at the top shows the loaded design, its motor count, its static margin
+at liftoff (flagged below 1 calibre), the launch site (amber while it is still
+OpenRocket's default in Florida) and the weather; click the site or the weather
+to change it. Its *Run simulation* button runs from anywhere and turns into
+*Cancel run* while a run goes on, with a bar under it showing how far it has got.
+The *File* menu opens designs, including recent ones. *Dark mode* (the *View*
+menu) switches to dark greys and is remembered; the rocket drawing follows it and
+the charts stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run, Ctrl+S /
+Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 3 for the
+spaces, Ctrl+4 for the 3D view, F1 for help.
 
 The *File* menu also saves your work, in the `simulations` folder by default:
 
-- *Save settingsâ€¦* / *Load settingsâ€¦* keep only the Simulate tab (a `.cdconfig`
+- *Save settings…* / *Load settings…* keep only the settings of the run (a `.cdconfig`
   file), to reuse with any design. Loading leaves the design as it is.
-- *Save simulationâ€¦* / *Load simulationâ€¦* keep the settings together with a copy
+- *Save simulation…* / *Load simulation…* keep the settings together with a copy
   of the design, its motor configuration, your own `.eng` / `.rse` thrust curves
   and any weather file (a `.cdsim` file). Loading unpacks the copies into
   `simulations/opened/` and opens the design from there, so a simulation file can
   be moved to another computer.
 
-The window has five tabs: **Design** (open a `.ork` file and check its mass, balance
-and thrust curves), **Simulate** (the settings and the *Run simulation* button),
-**Reports** (every report under `results`), **View** (a 3D replay of a report) and
-**OhDuck!** (where to look for a lost rocket: see [OhDuck](#ohduck-finding-a-lost-rocket)).
+The window has three spaces:
 
-**Help is built in.** Press **F1** for the page about the tab you are on, or open
+- **Set up**: open a `.ork` file and check its mass, balance and motors at the
+  top; below, the settings of the run, with pages for the motors, the rocket data
+  and your own thrust curves, and beside them *This run*, which says what the run
+  will do (runs and cores, the time it should take once the design has run on this
+  computer, memory, weather, site and rail).
+- **Results**: every report under `results`, grouped by design and with a box to
+  find one, and for the report open its results, charts, 3D view, rocket, worst
+  runs, every run and settings.
+- **Recover**: OhDuck!, where to look for a lost rocket: see
+  [OhDuck](#ohduck-finding-a-lost-rocket).
+
+**Help is built in.** Press **F1** for the page about the part of the window you are in, or open
 the *Help* menu: getting started, every setting, the weather models, how to read the
 charts, troubleshooting and a glossary. Hover over a setting for a line about it,
 and use the **?** beside each group of settings or in the Weather window. This
 README covers the setup, the command line and the method.
 
-## View
+## 3D view
 
-The **View** tab replays one flight of the report open on the Reports tab in
+The **3D view** page of a report in Results replays one of its flights in
 3D: the run nearest the median apogee, time to apogee and landing point. It is made
 only when you press *Create animation*, and shows every ignition, burnout,
 separation and parachute, with a camera for each stage and booster, one beside the
@@ -64,7 +75,8 @@ With a launch site, the ground round it is drawn in 3D: heights from the
 [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on Amazon's public
 data and pictures from Esri World Imagery, downloaded when the animation is made.
 Asking for them tells those services roughly where the site is. The ground is only
-to look at: a study lands everything at the pad's height.
+to look at in a study, which lands everything at the pad's height, but the animation
+flies its run again down onto it, so the rocket lands on the real ground.
 
 The 3D picture uses OpenGL as Windows provides it, so it needs Windows; nothing
 extra is installed. The data can be made anywhere:
@@ -97,7 +109,7 @@ python -m clusterduck myrocket.ork --info
 
 ## Example designs
 
-*Open exampleâ€¦* (the Design tab or the *File* menu) opens a file picker in the
+*Open example…* (in Set up or the *File* menu) opens a file picker in the
 `examples` folder. It holds:
 
 - `demo_cluster.ork` (3 x D12) and `mixed38_cluster.ork` (three different 38 mm motors).
@@ -209,7 +221,7 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 * The site is `--lat` and `--lon`, else the design's. `--site` picks a UK club
   field instead: `ears` (Elsworth), `mrc` (Twycross), `sara` (Fairlie Moor),
   `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
-  (Heckington) or `mach` (Machrihanish); *Launch site* on the Simulate tab lists the same sites. Some of these points
+  (Heckington) or `mach` (Machrihanish); *Launch site* in Set up lists the same sites. Some of these points
   are a postcode or village, so near the field but not on it. The site is not
   part of the weather: it applies to every model, placing the landing map, the 3D
   ground and OhDuck's maps, so `--weather basic --site sara` flies a single wind at
@@ -233,9 +245,9 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--ignition-sigma MS` | ignition scatter | 50 ms |
+| `--ignition-sigma MSEC` | ignition scatter | 50 ms |
 | `--ignition-dist` | `normal`, `uniform`, `exponential`, `lognormal` | normal |
-| `--noise PCT` / `--noise-tau MS` | random noise on each thrust curve | 5 % / 30 ms |
+| `--noise PCT` / `--noise-tau MSEC` | random noise on each thrust curve | 5 % / 30 ms |
 | `--impulse-sigma PCT`, `--burn-sigma PCT` | motor-to-motor total impulse and burn time | 3 %, 3 % |
 | `--fail-prob PCT` | chance each motor does not light | 0 % |
 | `--fail-motor N` | force motor N to fail (what-if) | |
@@ -245,10 +257,10 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--delay-sigma` / `--delay-units` | ejection delay scatter, in `s` or `pct` of each motor's rated delay | 0, s |
 | `--delay-dist` | `normal`, `uniform` (within +/- the scatter), `lognormal` | normal |
 | `--charge-fail PCT` | chance each motor's ejection charge does not fire | 0 % |
-| `--airstart-sigma MS` | scatter of the delay before a motor that waits for the stage below lights (see [Staging](#staging-and-air-starts)) | as `--ignition-sigma` |
+| `--airstart-sigma MSEC` | scatter of the delay before a motor that waits for the stage below lights (see [Staging](#staging-and-air-starts)) | as `--ignition-sigma` |
 | `--airstart-fail PCT` | chance such a motor does not light | as `--fail-prob` |
 | `--airstart-max-tilt DEG` | such a motor is not lit if the rocket is tilted more than this from vertical | 0 (no limit) |
-| `--separation-sigma MS` | scatter of the delay before a stage separates | 0 |
+| `--separation-sigma MSEC` | scatter of the delay before a stage separates | 0 |
 | `--weather` | weather model (see [Weather](#weather)) | auto |
 | `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | speed from the .ork, else 2 m/s; from the west |
 | `--rail-length`, `--rail-angle` | launch rail | from the .ork, else 1 m vertical |
@@ -271,7 +283,7 @@ processes** that run at the same time. The results are the same as with one proc
 number and every picture agrees byte for byte whatever the number of workers, because the work is
 always cut into the same pieces.
 
-Choose **Speed** under *Monte Carlo* in the Simulate tab, or `--speed` on the command line:
+Choose **Speed** under *Monte Carlo* in Set up, or `--speed` on the command line:
 
 | Speed | Worker processes |
 |---|---|
@@ -322,7 +334,9 @@ it counts every processor as a core and does not limit by memory.
 `results/<design>/` contains `report.html`, every chart as a PNG and `runs.csv`
 (inputs and results of each run; run 0 is the nominal flight without scatter).
 Advanced weather adds `weather.json`, and an ensemble a `weather_member` column.
-`replay.npz` holds what is needed to fly a run again for the [animation](#view),
+Every column holds numbers, or is empty where a run has no value. For each motor,
+`motorN_lit` is 1 if it lit and 0 if it failed; its ignition time is then empty.
+`replay.npz` holds what is needed to fly a run again for the [animation](#3d-view),
 which adds `animation.npz` and, with a launch site, `terrain.npz`.
 
 A run counts as a failed flight when it does not reach a normal apogee, or tumbles
@@ -531,14 +545,14 @@ real flight.
 
 ## OhDuck: finding a lost rocket
 
-When recovery ducks up, the **OhDuck!** tab maps where each part most likely
+When recovery ducks up, **Recover** (OhDuck!) maps where each part most likely
 is and which squares to search first. It helps you look for a rocket. It does
-not predict failures or say whether a flight is safe. F1 on the tab has the full
+not predict failures or say whether a flight is safe. F1 there has the full
 guide.
 
 **Before the launch**, while you still have a network, make a search pack: pick
-the site and launch time on the tab and press *Prepare for launch day*, tick
-*Make a search pack too* on the Simulate tab, or run
+the site and launch time in Recover and press *Prepare for launch day*, tick
+*Make a search pack too* in Set up, or run
 
 ```powershell
 python -m clusterduck myrocket.ork --search-pack --site sara --launch-date "2026-12-09 13:00"
@@ -553,7 +567,7 @@ output folder:
 | --- | --- |
 | `search_map.html` | The maps, needing no network: copy it to a phone before you go |
 | `search_areas.kml`, `search_points.gpx` | The same for a mapping app or GPS |
-| `pack.npz` | What *Open search packâ€¦* on the tab reads |
+| `pack.npz` | What *Open search pack…* in Recover reads |
 
 **On the day**, open the pack (or search for the loaded design), mark on the
 event timeline what failed, and add what was seen: a last GPS fix, times and
@@ -571,7 +585,7 @@ python -m clusterduck myrocket.ork --search --fail-device main:apogee --site sar
 `--fail-charge`, `--fail-separation`, `--fail-motor` and `--cord-broke` describe
 the others.
 
-How many runs are flown is set by the *Fast* to *Detailed* slider on the tab, or
+How many runs are flown is set by the *Fast* to *Detailed* slider in Recover, or
 `--search-detail 1` to `4`: from 250 runs a search and 400 for each case of a
 pack (fewer for staged designs) up to eight times as many, for smoother areas
 and more runs that match what was seen. `--search-runs N` gives an exact number

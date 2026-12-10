@@ -89,6 +89,23 @@ class TwoStages(unittest.TestCase):
                 lands = [e["t"] for e in result.events if e["kind"] == "landing" and not e["body"]]
                 self.assertAlmostEqual(lands[0], info["land_time"][run], places=6)
 
+    def test_it_lands_on_ground_that_is_not_at_the_pads_height(self):
+        class Slope:  # rises 0.05 m for every metre east, and so is below the pad to the west
+            @staticmethod
+            def height(east, north):
+                return 0.05 * np.asarray(east, float) + 0.0 * np.asarray(north, float)
+
+        choice = replace(replay.pick_run(self.saved), run=7)
+        result = animation.record(self.saved, choice, ground=Slope)
+        east, height = result.pos[-1, 0], result.pos[-1, 2]
+        self.assertGreater(abs(east), 10.0)  # drifted far enough for the slope to matter
+        self.assertAlmostEqual(height, 0.05 * east, places=3)
+        landed = result.drop_state == animation.LANDED  # a part that landed is on the ground too
+        self.assertTrue(landed.any())
+        for k, frame in zip(*np.nonzero(landed)):
+            part = result.drop_pos[k, frame]
+            self.assertAlmostEqual(float(part[2]), 0.05 * float(part[0]), places=3)
+
     def test_the_events_of_both_stages_are_listed_in_order(self):
         events = self.flight.events
         times = [e["t"] for e in events]

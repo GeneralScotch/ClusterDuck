@@ -1,4 +1,5 @@
-"""The main window: Design, Simulate, Reports, View and OhDuck tabs."""
+"""The main window, in three spaces: Set up (the design and the run's settings), Results (the
+reports, with the 3D view of a run among their pages) and Recover (OhDuck!)."""
 
 from __future__ import annotations
 
@@ -13,13 +14,12 @@ from tkinter import filedialog, messagebox, ttk
 from .. import helptext, safety
 from . import jobs, prefs, recent, saved, theme
 from .animation_tab import AnimationTab
-from .design_tab import DesignTab
 from .header import Header
 from .help_window import HelpWindow
 from .ohduck_tab import OhDuckTab
 from .reports_tab import ReportsTab
 from .safety_dialog import SafetyDialog
-from .simulate_tab import SimulateTab
+from .setup_space import SetupSpace
 from .theme import px
 from .tooltip import attach
 from .weather_dialog import WeatherDialog
@@ -30,7 +30,7 @@ ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("ClusterDuck - cluster ignition Monte Carlo")
+        self.title("ClusterDuck (new layout)")
         self._set_icon()
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
         width = min(px(self, 1200), int(screen_width * 0.97))
@@ -38,7 +38,7 @@ class App(tk.Tk):
         self.geometry(f"{width}x{height}+{(screen_width - width) // 2}"
                       f"+{max((screen_height - height) // 2 - px(self, 24), 0)}")
         self.minsize(min(px(self, 1100), width), min(px(self, 640), height))
-        self.dark = tk.BooleanVar(value=bool(prefs.load().get("dark")))
+        self.dark = tk.BooleanVar(value=prefs.load().get("dark") is True)  # not "no", say
         theme.apply(self, self.dark.get())
 
         footer = ttk.Frame(self, padding=(8, 0, 8, 4))
@@ -60,22 +60,22 @@ class App(tk.Tk):
 
         self.design = self.simulate = self.reports = self.animation = self.header = None
         self.ohduck = None
-        self.tabs = ttk.Notebook(self, padding=4)
-        self.tabs.pack(fill="both", expand=True)
-        self.design = DesignTab(self.tabs, self)
-        self.simulate = SimulateTab(self.tabs, self)
-        self.reports = ReportsTab(self.tabs, self)
-        self.animation = AnimationTab(self.tabs, self)
-        self.ohduck = OhDuckTab(self.tabs, self)
-        self.tabs.add(self.design, text="  1  Design  ")
-        self.tabs.add(self.simulate, text="  2  Simulate  ")
-        self.tabs.add(self.reports, text="  3  Reports  ")
-        self.tabs.add(self.animation, text="  4  View  ")
-        self.tabs.add(self.ohduck, text="  5  OhDuck!  ")
-        self.tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
+        # the strip first: the run's progress bar in it is the Settings page's
         self.header = Header(self)
-        self.header.pack(side="top", fill="x", before=self.tabs)
-        ttk.Separator(self).pack(side="top", fill="x", before=self.tabs)
+        self.header.pack(side="top", fill="x")
+        ttk.Separator(self).pack(side="top", fill="x")
+        self.spaces = self.tabs = ttk.Notebook(self, padding=4, style="Space.TNotebook")
+        self.spaces.pack(fill="both", expand=True)
+        self.setup = SetupSpace(self.spaces, self)  # makes .design and .simulate
+        self.reports = ReportsTab(self.spaces, self)
+        self.animation = AnimationTab(self.reports.pages, self)
+        self.reports.add_view(self.animation)
+        self.ohduck = OhDuckTab(self.spaces, self)
+        self.spaces.add(self.setup, text="  1  Set up  ")
+        self.spaces.add(self.reports, text="  2  Results  ")
+        self.spaces.add(self.ohduck, text="  3  Recover: OhDuck!  ")
+        self.spaces.bind("<<NotebookTabChanged>>", self._tab_changed)
+        self.header.refresh()
         self._build_menu(before=self.header)
         self._bind_shortcuts()
         # the wheel scrolls the settings; it must not change a list passed over on the way
@@ -105,48 +105,96 @@ class App(tk.Tk):
         if self.header:
             self.header.refresh()
 
+    def show_setup(self):
+        self.spaces.select(self.setup)
+
     def show_design(self):
-        self.tabs.select(self.design)
+        self.spaces.select(self.setup)
+        self.setup.show_design()
 
     def show_simulation(self):
-        self.tabs.select(self.simulate)
+        self.spaces.select(self.setup)
+        self.setup.show_settings()
+
+    def show_site(self):
+        """The launch site list, from the chip on the strip."""
+        self.show_simulation()
+        self.simulate.page.see(self.simulate.site)
+        self.simulate.site.focus_set()
+
+    def alert_done(self):
+        """A long job has finished: if the window is not in front, ring and flash it in the
+        taskbar so that someone working elsewhere notices."""
+        try:
+            if self.focus_displayed() is not None:
+                return
+            self.bell()
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+
+                class Flash(ctypes.Structure):
+                    _fields_ = [("size", wintypes.UINT), ("window", wintypes.HWND),
+                                ("flags", wintypes.DWORD), ("count", wintypes.UINT),
+                                ("timeout", wintypes.DWORD)]
+
+                user32 = ctypes.windll.user32
+                window = user32.GetParent(self.winfo_id()) or self.winfo_id()
+                # FLASHW_ALL | FLASHW_TIMERNOFG: flash until the window is brought to the front
+                info = Flash(ctypes.sizeof(Flash), window, 0x3 | 0xC, 0, 0)
+                user32.FlashWindowEx(ctypes.byref(info))
+        except (tk.TclError, OSError, AttributeError):
+            pass  # no alert is better than a failed job
 
     def show_reports(self):
-        self.tabs.select(self.reports)
+        self.spaces.select(self.reports)
 
     def show_animation(self):
-        self.tabs.select(self.animation)
+        """The 3D view: a page of the report open in Results."""
+        self.spaces.select(self.reports)
+        self.reports.pages.select(self.animation)
 
     def show_ohduck(self):
-        self.tabs.select(self.ohduck)
+        self.spaces.select(self.ohduck)
+
+    def on_view(self):
+        """Whether the 3D view is what is showing."""
+        return (self.spaces.select() == str(self.reports)
+                and self.reports.pages.select() == str(self.animation))
 
     def show_report(self, path):
         self.reports.refresh()
         if self.reports.open_report(path):
             self.reports.pages.select(0)
-            self.tabs.select(self.reports)
+            self.spaces.select(self.reports)
 
     def _tab_changed(self, event):
-        if self.tabs.select() == str(self.design):
+        space = self.spaces.select()
+        if not self.on_view():
+            # hiding a space does not tell the pages inside it, so the replay is stopped here
+            self.animation.pause()
+        if space == str(self.setup):
             self.design.reload_if_changed()  # rocket overrides may have been edited
-        elif self.tabs.select() == str(self.reports):
+        elif space == str(self.reports):
             self.reports.refresh()
-        elif self.tabs.select() == str(self.animation):
-            self.animation.refresh()
-        elif self.tabs.select() == str(self.ohduck):
+            if self.on_view():
+                self.animation.refresh()
+        elif space == str(self.ohduck):
             self.ohduck.refresh()
 
     def help_topic(self):
-        """The help page for what the user is looking at: the open window, else the tab."""
+        """The help page for what the user is looking at: the open window, else the part of the
+        space in front."""
         grab = self.grab_current()
         if isinstance(grab, WeatherDialog):
             return "weather"
-        tab = self.tabs.select()
-        for name, page in (("design", self.design), ("simulate", self.simulate),
-                           ("reports", self.reports), ("animation", self.animation),
-                           ("ohduck", self.ohduck)):
-            if tab == str(page):
-                return helptext.TAB_TOPICS[name]
+        space = self.spaces.select()
+        if space == str(self.setup):
+            return helptext.TAB_TOPICS[self.setup.topic]
+        if space == str(self.reports):
+            return helptext.TAB_TOPICS["animation" if self.on_view() else "reports"]
+        if space == str(self.ohduck):
+            return helptext.TAB_TOPICS["ohduck"]
         return "start"
 
     def show_help(self, topic=None, anchor=""):
@@ -222,9 +270,8 @@ class App(tk.Tk):
         add("File", files)
 
         view = tk.Menu(self, tearoff=False)
-        pages = (("Design", self.show_design), ("Simulate", self.show_simulation),
-                 ("Reports", self.show_reports), ("View", self.show_animation),
-                 ("OhDuck!", self.show_ohduck))
+        pages = (("Set up", self.show_setup), ("Results", self.show_reports),
+                 ("Recover: OhDuck!", self.show_ohduck), ("3D view", self.show_animation))
         for number, (label, action) in enumerate(pages, start=1):
             view.add_command(label=label, accelerator=f"Ctrl+{number}",
                              command=self._when_free(action))
@@ -254,9 +301,8 @@ class App(tk.Tk):
     def _bind_shortcuts(self):
         keys = {"<Control-o>": self.open_design, "<Control-r>": self.run_simulation,
                 "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
-                "<Control-Key-1>": self.show_design, "<Control-Key-2>": self.show_simulation,
-                "<Control-Key-3>": self.show_reports, "<Control-Key-4>": self.show_animation,
-                "<Control-Key-5>": self.show_ohduck,
+                "<Control-Key-1>": self.show_setup, "<Control-Key-2>": self.show_reports,
+                "<Control-Key-3>": self.show_ohduck, "<Control-Key-4>": self.show_animation,
                 "<Control-d>": self.toggle_dark}
         self.bind_all("<F1>", lambda e: self.show_help())
         for key, action in keys.items():
@@ -267,7 +313,7 @@ class App(tk.Tk):
         self.bind_all("<space>", lambda e: self._space(e.widget))
 
     def _arrow(self, by, widget):
-        if self.grab_current() is None and self.tabs.select() == str(self.reports):
+        if self.grab_current() is None and self.spaces.select() == str(self.reports):
             self.reports.arrow(by, widget)
         elif self._on_animation(widget):
             self.animation.arrow(by, widget)
@@ -278,10 +324,9 @@ class App(tk.Tk):
             self.animation.space(widget)
 
     def _on_animation(self, widget):
-        """Whether a key was pressed in this window with the View tab showing."""
+        """Whether a key was pressed in this window with the 3D view showing."""
         top = getattr(widget, "winfo_toplevel", None)
-        return (self.grab_current() is None and self.tabs.select() == str(self.animation)
-                and (top is None or top() is self))
+        return self.grab_current() is None and self.on_view() and (top is None or top() is self)
 
     def toggle_dark(self):
         self.dark.set(not self.dark.get())
@@ -399,10 +444,16 @@ class App(tk.Tk):
         self.design.find()
 
     def run_simulation(self):
-        """Run from anywhere: the Simulate tab shows how it is going."""
+        """Run from anywhere: the strip at the top shows how it is going, whatever is in front."""
         if self.simulate.job is None:
-            self.show_simulation()
             self.simulate.run()
+
+    def run_or_cancel(self):
+        """The strip's one button: Run, or Cancel while a run goes on."""
+        if self.simulate.job is not None:
+            self.simulate.cancel()
+        else:
+            self.run_simulation()
 
     def open_readme(self):
         path = os.path.join(jobs.ROOT, "README.md")
@@ -440,6 +491,15 @@ class App(tk.Tk):
         self.animation.cancel()
         self.destroy()
 
+    def destroy(self):
+        # timers still waiting would otherwise run against widgets that are gone
+        try:
+            for pending in self.tk.splitlist(self.tk.call("after", "info")):
+                self.tk.call("after", "cancel", pending)  # widgets delete their own callbacks
+        except tk.TclError:
+            pass
+        super().destroy()
+
     def report_callback_exception(self, kind, value, trace):
         """Without a console, an unexpected error has to be shown in a box."""
         text = "".join(traceback.format_exception(kind, value, trace))
@@ -465,7 +525,8 @@ def _own_taskbar_button():
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClusterDuck")
+            # its own button, apart from the usual ClusterDuck's when both are open
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ClusterDuck.NewLayout")
         except (AttributeError, OSError):
             pass
 

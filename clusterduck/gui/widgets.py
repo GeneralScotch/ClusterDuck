@@ -38,8 +38,35 @@ class Table(ttk.Frame):
             self.tree.configure(xscrollcommand=across.set)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+        # a cell too narrow for its text shows the whole of it when the pointer rests on it
+        from .tooltip import Tooltip
+        self._tip, self._tip_cell = Tooltip(self.tree, ""), None
+        self.tree.bind("<Motion>", self._hover, add="+")
+        self.tree.bind("<Leave>", lambda e: setattr(self, "_tip_cell", None), add="+")
         if columns:
             self.set_columns(columns, widths)
+
+    def _hover(self, event):
+        row, column = self.tree.identify_row(event.y), self.tree.identify_column(event.x)
+        if (row, column) == self._tip_cell:
+            return
+        self._tip_cell = (row, column)
+        self._tip.hide()
+        self._tip.text = ""
+        if not row or not column.startswith("#"):
+            return
+        try:
+            if column == "#0":  # the column of headings in a grouped table
+                text, width = str(self.tree.item(row, "text")), self.tree.column("#0", "width")
+            else:
+                shown = self.tree["displaycolumns"][int(column[1:]) - 1]
+                text = str(self.tree.item(row, "values")[int(shown[1:])])
+                width = self.tree.column(shown, "width")
+        except (ValueError, IndexError, tk.TclError):
+            return
+        if tkfont.nametofont("TkDefaultFont").measure(text) + px(self, 12) > width:
+            self._tip.text = text
+            self._tip._enter()
 
     def set_columns(self, columns, widths=None):
         ids = [f"c{i}" for i in range(len(columns))]
@@ -84,12 +111,141 @@ class Table(ttk.Frame):
 
     def selected(self):
         selection = self.tree.selection()
-        return int(selection[0]) if selection else None
+        return int(selection[0]) if selection and selection[0].isdigit() else None
 
     def select(self, index):
         if self.tree.exists(str(index)):
             self.tree.selection_set(str(index))
             self.tree.see(str(index))
+
+
+class GroupedTable(Table):
+    """A Table whose rows are gathered under a heading for each value of one column, such as the
+    motors under the mount that holds them.  A heading opens to show its rows, and says what they
+    share.  .rows keeps every row, as in Table."""
+
+    def __init__(self, master, columns, widths, group, describe=None, height=6, horizontal=False,
+                 open_up_to=8):
+        self.group, self.describe, self.open_up_to = group, describe, open_up_to
+        super().__init__(master, columns, widths, height=height, horizontal=horizontal)
+        self.tree.configure(show="tree headings")
+
+    def set_columns(self, columns, widths=None):
+        super().set_columns(columns, widths)
+        ids = [f"c{i}" for i in range(len(columns))]
+        self.tree.configure(displaycolumns=[c for i, c in enumerate(ids) if i != self.group])
+        self.tree.heading("#0", text=columns[self.group], anchor="w")
+        self.tree.column("#0", width=px(self, widths[self.group] if widths else 160),
+                         minwidth=px(self, 60), stretch=False)
+
+    def _draw(self, order):
+        self.tree.delete(*self.tree.get_children())
+        groups = {}
+        for i in order:
+            groups.setdefault(self.rows[i][self.group], []).append(i)
+        opened = len(self.rows) <= self.open_up_to
+        for number, (name, members) in enumerate(groups.items()):
+            values = self.describe([self.rows[i] for i in members]) if self.describe else ()
+            parent = self.tree.insert("", "end", iid=f"g{number}", text=name, values=values,
+                                      open=opened)
+            for i in members:
+                self.tree.insert(parent, "end", iid=str(i), values=self.rows[i])
+
+    def fit(self, limit=460):
+        """Widen each column to its longest entry, heading rows included."""
+        body = tkfont.nametofont("TkDefaultFont")
+        shown = [self.tree.item(i, "values") for i in self.tree.get_children()]
+        for i, column in enumerate(self.tree["columns"]):
+            texts = ([self.tree.heading(column, "text")]
+                     + [r[i] for r in self.rows[:300] + shown if i < len(r)])
+            width = max(body.measure(str(t)) for t in texts) + px(self, 20)
+            self.tree.column(column, width=min(width, px(self, limit)))
+        names = [self.tree.heading("#0", "text")] + [r[self.group] for r in self.rows[:300]]
+        width = max(body.measure(str(t)) for t in names) + px(self, 40)  # and the opening arrow
+        self.tree.column("#0", width=min(width, px(self, limit)))
+
+
+class ResultList(ttk.Frame):
+    """Rows of results whose last column wraps rather than being cut off, under a line of
+    headings.  The text can be selected and copied.  .rows holds the rows shown."""
+
+    def __init__(self, master, headings, height=6):
+        super().__init__(master)
+        self.headings, self.rows = tuple(headings), []
+        self.text = tk.Text(self, wrap="word", relief="flat", borderwidth=0, highlightthickness=1,
+                            padx=px(self, 6), pady=px(self, 4), height=height, cursor="arrow",
+                            font="TkDefaultFont", spacing1=px(self, 3), spacing3=px(self, 3))
+        theme.paint(self.text, background="surface", foreground="text",
+                    highlightbackground="border", highlightcolor="border",
+                    selectbackground="select", selectforeground="select_text")
+        bar = ttk.Scrollbar(self, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=bar.set, state="disabled")
+        self.text.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        root = self.winfo_toplevel()
+        self.text.tag_configure("head", font=getattr(root, "heading_font", "TkDefaultFont"))
+
+    def fill(self, rows):
+        self.rows = [tuple(str(cell) for cell in row) for row in rows]
+        body = tkfont.nametofont("TkDefaultFont")
+        every = [self.headings] + self.rows
+        stops, edge = [], 0
+        for i in range(len(self.headings) - 1):  # the last column starts where the others end
+            widest = max(body.measure(row[i]) for row in every if i < len(row))
+            edge += min(widest, px(self, 420)) + px(self, 18)
+            stops.append(edge)
+        self.text.configure(tabs=stops or ())
+        self.text.tag_configure("row", lmargin2=stops[-1] if stops else 0)
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", "\t".join(self.headings) + "\n", ("head", "row"))
+        for row in self.rows:
+            self.text.insert("end", "\t".join(row) + "\n", ("row",))
+        self.text.configure(state="disabled")
+
+    def get(self):
+        return self.text.get("1.0", "end-1c")
+
+
+class Checks(ttk.Frame):
+    """Things to check, folded to one line that opens to show them all.  With nothing to check
+    it is a quiet line of its own."""
+
+    def __init__(self, master, lines=4):
+        super().__init__(master)
+        self.lines, self.opened, self.warning = lines, False, False
+        self.columnconfigure(0, weight=1)
+        self.head = ttk.Label(self, cursor="hand2")
+        self.head.grid(row=0, column=0, sticky="ew")
+        self.head.bind("<Button-1>", lambda e: self.set_open(not self.opened))
+        self.note = Note(self, height=1, warning=True, auto_bar=True)
+        self.text = self.note.text
+        self._heading = ""
+        self.show("", "")
+
+    def show(self, heading, text, warning=False, opened=False):
+        """heading is the folded line; text what opens under it (nothing to open if empty)."""
+        self._heading, self.warning = heading, warning
+        self.note.warn(warning)
+        self.note.set(text)
+        self.note.text.configure(height=min(text.count("\n") + 1, self.lines))
+        self.set_open(opened and bool(text))
+
+    def set_open(self, opened):
+        self.opened = opened and bool(self.note.get())
+        if self.opened:
+            self.note.grid(row=1, column=0, sticky="ew")
+        else:
+            self.note.grid_remove()
+        arrow = "" if not self.note.get() else "▾  " if self.opened else "▸  "
+        self.head.configure(text=f"{arrow}{self._heading}",
+                            style="Warning.TLabel" if self.warning else "Muted.TLabel",
+                            cursor="hand2" if self.note.get() else "")
+
+    def get(self):
+        return f"{self._heading}\n{self.note.get()}".strip()
 
 
 class Note(ttk.Frame):
@@ -145,10 +301,12 @@ class Note(ttk.Frame):
 class ImageView(ttk.Frame):
     """A picture that fits the window, fits its width, or is shown at full size."""
 
-    def __init__(self, master, mode="width", scrollbars=True):
+    def __init__(self, master, mode="width", scrollbars=True, follow_theme=False, title=None):
         super().__init__(master)
         self.mode = mode
-        self.original = self._photo = self._pending = None
+        self.title = title  # given: the picture can be opened full screen under this name
+        self.follow_theme = follow_theme  # a light drawing is redrawn dark in dark mode
+        self.original = self._photo = self._pending = self._dark = None
         self._message = ""
         self.canvas = tk.Canvas(self, highlightthickness=0, height=px(self, 120),
                                 width=px(self, 200))
@@ -168,12 +326,28 @@ class ImageView(ttk.Frame):
         self.canvas.bind("<Shift-MouseWheel>",
                          lambda e: self.canvas.xview_scroll(-e.delta // 40, "units"))
         self.canvas.configure(yscrollincrement=px(self, 12), xscrollincrement=px(self, 12))
+        if title:
+            from .fullscreen import expand_button
+
+            expand_button(self.canvas, self.expand)
+            self.canvas.bind("<Double-Button-1>", lambda e: self.expand())
+
+    def expand(self):
+        from .fullscreen import open_image
+
+        open_image(self.winfo_toplevel(), self.title, self)
+
+    def show_picture(self, picture):
+        """Show a picture already open (a PIL image)."""
+        self.original, self._dark = picture, None
+        self._render()
 
     def show(self, data, keep_position=False):
         """Show a picture from its top, or stay scrolled where the last one was."""
         top = self.canvas.canvasy(0) if keep_position and self.original is not None else 0
         picture = Image.open(io.BytesIO(data))
         self.original = picture.convert("RGB")
+        self._dark = None
         self._render()
         self.canvas.xview_moveto(0)
         region = str(self.canvas.cget("scrollregion")).split()
@@ -209,7 +383,12 @@ class ImageView(ttk.Frame):
             return
         if width < 20 or height < 20:
             return  # not laid out yet; a Configure event follows
-        image_width, image_height = self.original.size
+        picture = self.original
+        if self.follow_theme and theme.is_dark(self):
+            if self._dark is None:
+                self._dark = theme.darken(self.original)
+            picture = self._dark
+        image_width, image_height = picture.size
         largest = self.winfo_fpixels("1i") / 96
         if self.mode == "full":
             factor = 1.0
@@ -218,8 +397,7 @@ class ImageView(ttk.Frame):
         else:
             factor = min(width / image_width, largest)
         size = (max(1, int(image_width * factor)), max(1, int(image_height * factor)))
-        self._photo = ImageTk.PhotoImage(self.original.resize(size, Image.LANCZOS),
-                                         master=self.canvas)
+        self._photo = ImageTk.PhotoImage(picture.resize(size, Image.LANCZOS), master=self.canvas)
         left = max((width - size[0]) // 2, 0)
         self.canvas.create_image(left, 0, anchor="nw", image=self._photo)
         self.canvas.configure(scrollregion=(0, 0, max(size[0], width), max(size[1], height)))
@@ -322,7 +500,7 @@ class Section(ttk.Frame):
 
     def _label(self):
         arrow = "\u25be" if self.opened else "\u25b8"
-        extra = f"   ({self.badge})" if self.badge else ""
+        extra = f"   \u25cf {self.badge}" if self.badge else ""
         self.button.configure(text=f"{arrow}  {self.title}{extra}")
 
 

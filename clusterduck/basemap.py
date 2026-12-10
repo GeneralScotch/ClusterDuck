@@ -19,6 +19,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import asdict, dataclass, field
 
 import contourpy
@@ -280,6 +281,20 @@ def _reply(raw):
     return data
 
 
+def _read_kept(path):
+    """What a kept download holds, or None if it is damaged (cut short when the window was
+    closed or the disk was full, say), in which case it is deleted so that a fresh one is had."""
+    try:
+        with gzip.open(path) as handle:
+            return _reply(handle.read())
+    except (OSError, EOFError, zlib.error, ValueError, KeyError, TypeError):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+
 def fetch_features(base, site, post=_post, cache=None):
     """Put what OpenStreetMap has within a map's square onto it: from a download kept in the
     folder cache if there is a recent one, otherwise downloaded (and kept). An older one will
@@ -291,26 +306,33 @@ def fetch_features(base, site, post=_post, cache=None):
     try:
         data = None
         if kept and time.time() - os.path.getmtime(kept) < FRESH * 86400:
-            with gzip.open(kept) as handle:
-                data = _reply(handle.read())
+            data = _read_kept(kept)
         if data is None:
             try:
                 raw = post(OVERPASS, QUERY.format(box=box))
                 data = _reply(raw)
             except ValueError:
-                if not kept:
+                data = _read_kept(kept) if kept and os.path.exists(kept) else None
+                if data is None:
                     raise
-                with gzip.open(kept) as handle:
-                    data = _reply(handle.read())
             else:
                 if cache:
-                    try:
+                    name = f"osm_{site[0]:.5f}_{site[1]:.5f}_{base.half:.0f}.json.gz"
+                    target = os.path.join(cache, name)
+                    partial = f"{target}.{os.getpid()}.part"
+                    try:  # whole or not at all: a half-written file would be read next time
                         os.makedirs(cache, exist_ok=True)
-                        name = f"osm_{site[0]:.5f}_{site[1]:.5f}_{base.half:.0f}.json.gz"
-                        with gzip.open(os.path.join(cache, name), "wb") as handle:
+                        with gzip.open(partial, "wb") as handle:
                             handle.write(raw)
+                        os.replace(partial, target)
                     except OSError:
                         pass  # only the next time is the poorer for it
+                    finally:
+                        if os.path.exists(partial):
+                            try:
+                                os.remove(partial)
+                            except OSError:
+                                pass
         add_features(base, site, data)
     except (KeyError, TypeError, OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"the map data could not be read: {exc}") from exc

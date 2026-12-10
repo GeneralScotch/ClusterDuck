@@ -79,7 +79,9 @@ def describe(name, vehicle, settings, site, runs, when=""):
     spreads = (f"wind {s.wind_sigma:g} m/s and {s.wind_dir_sigma:g} deg, ejection delays "
                f"{s.delay_sigma:g} {s.delay_units}, motor impulse {100 * s.impulse_sigma:g} %, "
                f"canopy drag {100 * ohduck.DRAG_SPREAD:g} % (one standard deviation)")
-    facts = [("Design", name), ("Motors", _motor_text(vehicle)),
+    design = (vehicle.rocket.name or "").strip() or name
+    facts = [("Design", design if design == name else f"{design} (file {name})"),
+             ("Motors", _motor_text(vehicle)),
              ("Launch site", site_text(site)), ("Launch time", when or "not set"),
              ("Weather", weather_line(settings))]
     if getattr(weather, "fetched", ""):
@@ -97,7 +99,7 @@ def describe(name, vehicle, settings, site, runs, when=""):
     notes = []
     if settings.weather is None:
         notes.append("The wind is one typed or saved value, not a forecast for the day.")
-    return {"title": f"Search map: {name}", "subtitle": subtitle, "facts": facts,
+    return {"title": f"Search map: {design}", "subtitle": subtitle, "facts": facts,
             "site": None if not site else [float(site[0]), float(site[1])], "notes": notes}
 
 

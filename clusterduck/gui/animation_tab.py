@@ -1,5 +1,5 @@
-"""The View tab: a 3D replay of the run nearest the median of the report open on the Reports
-tab.  It is made only when asked for, and kept beside the report.  OhDuck can also show a run of
+"""The 3D view, a page of the report open in Results: a 3D replay of the run nearest the
+median.  It is made only when asked for, and kept beside the report.  OhDuck can also show a run of
 a recovery search here."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import os
 import re
 import time
 import tkinter as tk
+from types import SimpleNamespace
 from tkinter import ttk
 
 from .. import animation, helptext, hud, scene, terrain
@@ -36,10 +37,12 @@ def saved_graphics():
     stored = prefs.load().get("graphics")
     stored = stored if isinstance(stored, dict) else {}
     out = {"quality": "high", **{key: True for key, _ in SWITCHES}}
-    if stored.get("quality") in gl.SAMPLES:
+    # a hand-edited or damaged file may hold anything: only what makes sense is taken
+    chosen = isinstance(stored.get("quality"), str) and stored["quality"] in gl.SAMPLES
+    if chosen:
         out["quality"] = stored["quality"]
-    out.update({key: bool(stored[key]) for key, _ in SWITCHES if key in stored})
-    return out, stored.get("quality") in gl.SAMPLES
+    out.update({key: stored[key] for key, _ in SWITCHES if isinstance(stored.get(key), bool)})
+    return out, chosen
 
 
 class AnimationTab(ttk.Frame):
@@ -55,6 +58,7 @@ class AnimationTab(ttk.Frame):
         self.external = None  # (vehicle, title, the report open then) of a search's flight
         self.scene = self.bar = self.land = None
         self.view = self.renderer = None
+        self.full = None      # the full screen window while it is open, with .stage etc.
         self.camera = scene.View()
         self.cameras = []     # (name, mode, body or None to keep the one followed)
         self.time = 0.0
@@ -166,6 +170,9 @@ class AnimationTab(ttk.Frame):
         self._sliding = False
         self.clock = ttk.Label(bar, width=17, anchor="e")
         self.clock.grid(row=0, column=6, padx=(px(self, S), 0))
+        self.full_button = ttk.Button(bar, text="Full screen", command=self.go_full)
+        self.full_button.grid(row=0, column=7, padx=(px(self, S), 0))
+        attach(helptext.SETTINGS["animation_full"], self.full_button)
 
     # --- what to show --------------------------------------------------------
 
@@ -192,7 +199,7 @@ class AnimationTab(ttk.Frame):
     def _top(self, ready):
         """The controls above the picture work only when there is one."""
         if not ready:
-            self.title.configure(text="View")
+            self.title.configure(text="3D view")
             self.subtitle.configure(text="")
         self.camera_box.configure(state="readonly" if ready else "disabled")
         self.graphics_button.state(["!disabled"] if ready else ["disabled"])
@@ -219,9 +226,8 @@ class AnimationTab(ttk.Frame):
         if report is None:
             self._unload()
             self._message("No report open",
-                          "The animation replays one flight of a finished study. Open a report "
-                          "on the Reports tab, then come back here.",
-                          "Go to Reports", self.app.show_reports)
+                          "The animation replays one flight of a finished study. Pick a report "
+                          "in the list on the left.")
             return
         stamp = self._stamp_of(report)
         if (self.scene is not None and stamp == self._stamp and self.report is not None
@@ -248,7 +254,7 @@ class AnimationTab(ttk.Frame):
             return
         ground = ("It also downloads a map of the ground round the launch site."
                   if terrain.real_site(site) else
-                  "The study has no launch site, so the ground will be flat.")
+                  terrain.no_map_reason(site))
         self._message(report.design,
                       f"{problem}An animation replays the run nearest the median apogee, time to "
                       f"apogee and landing point in 3D. {ground}",
@@ -267,7 +273,8 @@ class AnimationTab(ttk.Frame):
             self.job = None
         self._unload()
         low = self.graphics["quality"] == "low"
-        made = scene.Scene(flight, vehicle, sides=12 if low else 24)
+        made = scene.Scene(flight, vehicle, sides=12 if low else 24,
+                           physics=self.graphics["quality"] == "high")
         self.scene, self.bar, self.land = made, hud.Bar(made), land
         self.external = (vehicle, title,
                          self._key(self.app.reports.report if self.app.reports else None))
@@ -344,7 +351,8 @@ class AnimationTab(ttk.Frame):
         flight = report.animation()
         vehicle = report.replay().vehicle()
         low = self.graphics["quality"] == "low"
-        made = scene.Scene(flight, vehicle, sides=12 if low else 24)
+        made = scene.Scene(flight, vehicle, sides=12 if low else 24,
+                           physics=self.graphics["quality"] == "high")
         land = None
         path = os.path.join(report.folder, terrain.FILE)
         if os.path.isfile(path):
@@ -369,7 +377,8 @@ class AnimationTab(ttk.Frame):
             said += ": the one nearest the median apogee, time to apogee and landing point."
         if self.land is None:
             said += ("  No map could be downloaded: Make again to retry."
-                     if terrain.real_site(flight.meta["site"]) else "  Flat ground: no launch site.")
+                     if terrain.real_site(flight.meta["site"])
+                     else "  " + terrain.no_map_reason(flight.meta["site"]))
         self._said_about = said
         playback = self.scene.playback
         if len(playback.bodies) == 1:
@@ -401,7 +410,7 @@ class AnimationTab(ttk.Frame):
             self.title.configure(text=flight.meta["design"])
         self.subtitle.configure(text=self._said_about)
         if flight.warnings:
-            self.warning.configure(text="\n".join(flight.warnings))
+            self.warning.configure(text="\n".join(jobs.friendly(w) for w in flight.warnings))
             self.warning.grid()
         else:
             self.warning.grid_remove()
@@ -410,17 +419,24 @@ class AnimationTab(ttk.Frame):
 
     def _unload(self):
         self.pause()
+        if self.full is not None:  # the drawing is dropped just below
+            window, self.full = self.full.window, None
+            window.on_close = None
+            window.close()
         self._drop_view()
         self.scene = self.bar = self.land = None
         self.report = self._stamp = self.external = None
 
     # --- the drawing surface ----------------------------------------------------
 
+    def _surface(self):
+        return self.full.stage if self.full is not None else self.stage
+
     def _make_view(self):
         """A new drawing surface, for a new animation or quality."""
         self._drop_view()
         try:
-            view = gl.GLView(self.stage, samples=gl.SAMPLES[self.graphics["quality"]])
+            view = gl.GLView(self._surface(), samples=gl.SAMPLES[self.graphics["quality"]])
             view.pack(fill="both", expand=True)
             self.update_idletasks()
             renderer = gl.Renderer(view, scale=px(self, 100) / 100)
@@ -507,6 +523,68 @@ class AnimationTab(ttk.Frame):
 
     # --- playing -----------------------------------------------------------------
 
+    def _set_play(self, text):
+        self.play_button.configure(text=text)
+        if self.full is not None:
+            self.full.play.configure(text=text)
+
+    # --- full screen -------------------------------------------------------------
+
+    def go_full(self):
+        """The replay on the whole screen, with a play bar of its own."""
+        if self.scene is None or self.full is not None:
+            return
+        from .fullscreen import FullScreen
+
+        window = FullScreen(self.winfo_toplevel(), self.title.cget("text"),
+                            on_close=self._leave_full)
+        full = self.full = SimpleNamespace(window=window)
+        full.stage = ttk.Frame(window.body)
+        full.stage.pack(fill="both", expand=True)
+        full.stage.pack_propagate(False)
+        bar = ttk.Frame(window.body)
+        bar.pack(fill="x", pady=(px(self, S), 0))
+        bar.columnconfigure(4, weight=1)
+        buttons = (("Restart", self.restart), ("◀ Event", lambda: self.step(-1)),
+                   ("Play", self.toggle), ("Event ▶", lambda: self.step(1)))
+        for column, (text, command) in enumerate(buttons):
+            button = ttk.Button(bar, text=text, command=command,
+                                style="Accent.TButton" if text == "Play" else "TButton")
+            button.grid(row=0, column=column, padx=(0, px(self, XS)))
+            if text == "Play":
+                full.play = button
+        full.play.configure(text="Pause" if self.playing else "Play")
+        full.slider = ttk.Scale(bar, orient="horizontal", command=self._scrubbed)
+        playback = self.scene.playback
+        full.slider.configure(from_=playback.start, to=playback.end)
+        full.slider.grid(row=0, column=4, sticky="ew", padx=(px(self, S), 0))
+        full.clock = ttk.Label(bar, width=17, anchor="e", text=self.clock.cget("text"))
+        full.clock.grid(row=0, column=5, padx=(px(self, S), 0))
+        speed = ttk.Combobox(bar, state="readonly", values=SPEEDS, width=6)
+        speed.set(self.speed.get())
+        speed.grid(row=0, column=6, padx=(px(self, S), 0))
+        speed.bind("<<ComboboxSelected>>", lambda e: (self.speed.set(speed.get()),
+                                                      window.focus_set()))
+        attach(helptext.SETTINGS["animation_speed"], speed)
+        window.bind("<space>", lambda e: self.space(e.widget))
+        window.bind("<Left>", lambda e: self.arrow(-1, e.widget))
+        window.bind("<Right>", lambda e: self.arrow(1, e.widget))
+        window.update_idletasks()
+        self._sliding = True
+        full.slider.set(self.time)
+        self._sliding = False
+        if self._make_view():
+            self.view.focus_set()
+
+    def _leave_full(self):
+        """The full screen window is closing: the drawing goes back to the tab."""
+        if self.full is None:
+            return
+        self._drop_view()
+        self.full = None
+        if self.scene is not None:
+            self._make_view()
+
     def toggle(self):
         if self.playing:
             self.pause()
@@ -519,7 +597,7 @@ class AnimationTab(ttk.Frame):
         if self.time >= self.scene.playback.end - 1e-6:
             self._move(self.scene.playback.start)
         self.playing = True
-        self.play_button.configure(text="Pause")
+        self._set_play("Pause")
         self._last = time.perf_counter()
         self._tick()
 
@@ -528,7 +606,7 @@ class AnimationTab(ttk.Frame):
         if self._tick_after is not None:
             self.after_cancel(self._tick_after)
             self._tick_after = None
-        self.play_button.configure(text="Play")
+        self._set_play("Play")
 
     def _tick(self):
         self._tick_after = None
@@ -550,8 +628,13 @@ class AnimationTab(ttk.Frame):
         self.time = min(max(float(to), playback.start), playback.end)
         self._sliding = True
         self.slider.set(self.time)
+        if self.full is not None:
+            self.full.slider.set(self.time)
         self._sliding = False
-        self.clock.configure(text=f"{self.time:.2f} / {playback.end:.0f} s")
+        said = f"{self.time:.2f} / {playback.end:.0f} s"
+        self.clock.configure(text=said)
+        if self.full is not None:
+            self.full.clock.configure(text=said)
         if mark:
             self._mark()
         self._request()
@@ -652,7 +735,8 @@ class AnimationTab(ttk.Frame):
             vehicle = (self.external[0] if self.external is not None
                        else self.report.replay().vehicle())
             self.scene = scene.Scene(self.scene.animation, vehicle,
-                                     sides=12 if quality == "low" else 24)
+                                     sides=12 if quality == "low" else 24,
+                                     physics=quality == "high")
             self.bar = hud.Bar(self.scene)
             self._make_view()
 

@@ -2,11 +2,11 @@
 
 ## The window will not open a design
 
-A note under the buttons on the Design tab says what was wrong. A file that is not a `.ork` design, or is damaged, cannot be read. Try opening it in OpenRocket and saving it again.
+The line under the cards in Set up says what was wrong. A file that is not a `.ork` design, or is damaged, cannot be read. Try opening it in OpenRocket and saving it again.
 
 ## A motor has a rough or guessed curve
 
-The Design tab's motor table and warnings say which curve each motor got. If nothing fits, add a `.eng` or `.rse` file for that motor: see [Thrust curves](help:curves).
+The *Motors* page and the warnings in Set up say which curve each motor got. If nothing fits, add a `.eng` or `.rse` file for that motor: see [Thrust curves](help:curves).
 
 ## The static margin is flagged
 
@@ -14,7 +14,7 @@ A margin below 1 calibre means the rocket may be marginally stable. Compare the 
 
 ## "The run failed"
 
-*Show log* on the Simulate tab shows what the run printed. The last line is shown in the error box. Common causes:
+*Show log*, under *This run* in Set up, shows what the run printed. The last line is shown in the error box. Common causes:
 
 - A setting is not a number, or is outside its range. The box tells you which, and opens the folded group.
 - The weather download failed. Check your internet connection, or choose another source.

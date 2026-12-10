@@ -102,6 +102,13 @@ def _named_styles(root, style, c):
                     font=root.heading_font, padding=(px(root, S), px(root, 2)))
     style.configure("Strip.TCheckbutton", background=c["surface"], foreground=c["text"])
     style.map("Strip.TCheckbutton", background=[("active", c["surface"])])
+    # small labels on the strip that open the settings they name
+    style.configure("Chip.Strip.TLabel", background=c["bg"], foreground=c["text"],
+                    padding=(px(root, S), px(root, 2)))
+    style.configure("Warn.Chip.Strip.TLabel", background=c["warning_bg"],
+                    foreground=c["warning"])
+    style.configure("Space.TNotebook.Tab", font=root.heading_font,
+                    padding=(px(root, M), px(root, XS)))
 
     # cards of headline numbers
     for prefix, back, name, value in (("", c["surface"], c["muted"], c["text"]),
@@ -109,6 +116,10 @@ def _named_styles(root, style, c):
         style.configure(f"{prefix}Card.TLabel", background=back, foreground=name)
         style.configure(f"{prefix}Value.Card.TLabel", background=back, foreground=value,
                         font=root.value_font)
+    # text on a card that is read rather than glanced at
+    style.configure("Body.Card.TLabel", background=c["surface"], foreground=c["text"])
+    style.configure("Head.Card.TLabel", background=c["surface"], foreground=c["text"],
+                    font=root.heading_font)
 
 
 def _bordered_styles(root, style, c):
@@ -225,6 +236,30 @@ def _options(root, c):
                           ("*TCombobox*Listbox.selectBackground", "select"),
                           ("*TCombobox*Listbox.selectForeground", "select_text")):
         root.option_add(pattern, c[role])
+
+
+def _rgb(hex_color):
+    return tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def darken(picture):
+    """A drawing made for white paper, redrawn for dark mode: light parts turn dark and dark parts
+    light, while colours keep their hue.  White becomes the dark surface colour exactly and black
+    the dark text colour, so the drawing sits on the window without a box round it."""
+    import numpy as np
+
+    rgb = np.asarray(picture.convert("RGB"), dtype=np.float32)
+    to_yiq = np.array([[0.299, 0.587, 0.114], [0.596, -0.274, -0.322], [0.211, -0.523, 0.312]],
+                      dtype=np.float32)
+    yiq = rgb @ to_yiq.T
+    back, front = (np.array(_rgb(DARK[role]), dtype=np.float32) for role in ("surface", "text"))
+    back_y, front_y = float(back @ to_yiq[0]), float(front @ to_yiq[0])
+    share = 1.0 - yiq[..., 0] / 255.0  # 0 on white paper, 1 on black ink
+    yiq[..., 0] = back_y + share * (front_y - back_y)
+    out = yiq @ np.linalg.inv(to_yiq).T
+    # the greys keep the slight tint of the surface they turn into, fading towards the text's
+    out += (1.0 - share)[..., None] * (back - back_y) + share[..., None] * (front - front_y)
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
 
 
 def _walk(widget):

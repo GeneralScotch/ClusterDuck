@@ -330,6 +330,7 @@ class MapView(ttk.Frame):
     def __init__(self, master, on_pick=None):
         super().__init__(master)
         self.on_pick = on_pick
+        self.mirror = None        # a full screen copy that shows whatever this one does
         self.canvas = tk.Canvas(self, highlightthickness=1, borderwidth=0, width=px(self, 520),
                                 height=px(self, 380), cursor="crosshair")
         theme.paint(self.canvas, background="surface", highlightbackground="border",
@@ -353,8 +354,20 @@ class MapView(ttk.Frame):
         self.canvas.bind("<Button-5>", self._wheel)
         self.canvas.bind("<Destroy>", lambda e: self._cancel())
 
+    def add_expand(self, title):
+        """A Full screen button on the map."""
+        from .fullscreen import expand_button, open_map
+
+        self.title = title
+        expand_button(self.canvas, lambda: open_map(self.winfo_toplevel(), title, self))
+
     def show(self, scene, base=None, aerial=None, refit=False, message=""):
         self.scene, self.base, self.aerial, self.message = scene, base, aerial, message
+        if self.mirror is not None:
+            try:
+                self.mirror.show(scene, base, aerial, message=message)
+            except tk.TclError:
+                self.mirror = None
         if refit:
             self.view = None
         self._later(1)

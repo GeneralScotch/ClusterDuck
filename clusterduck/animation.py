@@ -33,6 +33,13 @@ FILE = "animation.npz"
 FORMAT = 1
 FRAME = 0.02  # s: frames this far apart while the steps are shorter, and one at every change
 WAVE = 0.25  # s: motors lighting or burning out this close together make one event
+# The wind of the run, which carries the smoke drawn in High quality: kept every WIND_STEP at these
+# heights above the pad, from launch until WIND_AFTER after the last motor burns out.
+WIND_STEP = 1.0  # s
+WIND_AFTER = 120.0  # s
+WIND_HEIGHTS = (0.0, 5.0, 10.0, 20.0, 35.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 400.0,
+                600.0, 800.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 6000.0, 8000.0, 10000.0,
+                15000.0, 20000.0, 30000.0, 50000.0)
 
 # the state of a body in a frame
 ABOARD = 0      # a stage that has not left yet
@@ -75,9 +82,12 @@ class _Recorder:
         self.axes = {}   # separation k -> the last direction of that part's nose
         self.last = None
         self.frames = []
+        self.wind_t, self.wind = [], []  # the wind at WIND_HEIGHTS, (east, north) m/s
+        self.burning = 0.0               # s: the last moment a motor of the run burned
 
     def __call__(self, batch, t, y, on_rail, done, info):
         row = self.row
+        self._wind(batch, t, y)
         self._separations(batch, t, y, info)
         state = self._rocket_state(batch, on_rail, done, info)
         stages = [self._part_state(batch, k) for k in range(1, batch.stages)]
@@ -92,6 +102,18 @@ class _Recorder:
             self.said = t / self.until
             self.progress(min(self.said, 0.99))
         return finished
+
+    def _wind(self, batch, t, y):
+        """Keep the wind of this run at every height, now and then, while smoke may be about."""
+        if self.frames and np.any(np.asarray(self.frames[-1]["thrust"]) > 0):
+            self.burning = t
+        if self.wind_t and (t - self.wind_t[-1] < WIND_STEP - 1e-9
+                            or t > self.burning + WIND_AFTER):
+            return
+        rows = len(y)
+        self.wind_t.append(float(t))
+        self.wind.append([batch.weather.wind(t, np.full(rows, height))[self.row, :2]
+                          for height in WIND_HEIGHTS])
 
     def _separations(self, batch, t, y, info):
         """Note what has just left: which stages, and where its centre of gravity is."""
@@ -152,7 +174,8 @@ class _Recorder:
         mach = np.linalg.norm(air) / batch.weather.atmosphere(y[:, 2])[1][row]
         pos = y[row, 0:3].copy()
         if state == LANDED:
-            pos = np.array([info["land_east"][row], info["land_north"][row], 0.0])
+            pos = np.array([info["land_east"][row], info["land_north"][row],
+                            float(info["land_height"][row])])
         still = state in (LANDED, ENDED)
         frame = {"t": t, "pos": pos, "quat": quat, "cg": cg,
                  "origin": pos + turn @ (cg * (1.0, -1.0, -1.0)),
@@ -168,8 +191,11 @@ class _Recorder:
             opened = np.zeros(len(batch.devices), bool)
             if part != ABOARD:
                 if part == LANDED:
-                    where = np.array([info["drop_land_east"][row, k - 1],
-                                      info["drop_land_north"][row, k - 1], 0.0])
+                    east, north = (info["drop_land_east"][row, k - 1],
+                                   info["drop_land_north"][row, k - 1])
+                    where = np.array([east, north,
+                                      float(batch.ground_height(np.array([east]),
+                                                                np.array([north]))[0])])
                 else:
                     where = drop.pos[row].copy()
                 if part == NOSE_FIRST:
@@ -405,6 +431,7 @@ def _differences(saved, run, row, info):
 
 
 _TEXT = ("meta", "choice", "events", "warnings")  # saved as JSON
+_OPTIONAL = ("wind_t", "wind_z", "wind")  # missing from older files
 
 
 @dataclass
@@ -433,12 +460,18 @@ class Animation:
     drop_members: np.ndarray  # (stages - 1,) the stages that left together, as bits; 0 if none
     drop_cg: np.ndarray      # (stages - 1, 3) its centre of gravity in the stations
     drop_quat: np.ndarray    # (stages - 1, 4) the attitude it left with
+    # The wind of the run, for the smoke; animations made before it was kept have none.
+    wind_t: np.ndarray | None = None  # (times,) s
+    wind_z: np.ndarray | None = None  # (heights,) m above the pad
+    wind: np.ndarray | None = None    # (times, heights, 2) m/s east and north
 
     def save(self, path, token):
         """Write the file; token ties it to the report it belongs to."""
         stored = {"format": FORMAT, "token": token}
         for entry in fields(self):
             value = getattr(self, entry.name)
+            if value is None and entry.name in _OPTIONAL:
+                continue
             stored[entry.name] = (json.dumps(value) if entry.name in _TEXT else value)
         part = path + ".part"  # so that a cancelled run leaves no half-written animation
         with open(part, "wb") as handle:
@@ -455,7 +488,8 @@ class Animation:
                 if str(stored["token"]) != token:
                     raise ValueError("it belongs to another report")
                 return cls(**{f.name: json.loads(str(stored[f.name])) if f.name in _TEXT
-                              else stored[f.name] for f in fields(cls)})
+                              else stored[f.name] for f in fields(cls)
+                              if f.name in stored.files or f.name not in _OPTIONAL})
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
             raise ValueError(f"the animation could not be read: {exc}") from exc
 
@@ -485,21 +519,27 @@ def _assemble(recorder, stages, devices):
     for k, part in recorder.parts.items():
         members[k - 1], cg[k - 1], quat[k - 1] = part["members"], part["cg"], part["quat"]
     arrays.update(drop_members=members, drop_cg=cg, drop_quat=quat)
+    if recorder.wind_t:
+        arrays.update(wind_t=np.array(recorder.wind_t, float),
+                      wind_z=np.array(WIND_HEIGHTS, np.float32),
+                      wind=np.array(recorder.wind, np.float32))
     return arrays
 
 
-def record(replay, choice, progress=None):
-    """Fly the chosen run again; its frames and events. progress(part) is told how far it is."""
+def record(replay, choice, progress=None, ground=None):
+    """Fly the chosen run again; its frames and events. progress(part) is told how far it is.
+    ground is a terrain with height(east, north) to come down on, or None for flat ground at the
+    pad's height (the study's own)."""
     vehicle = replay.vehicle()
     # the way down is what the animation is for, so it is flown even if the study stopped at apogee
-    settings = replace(replay.settings, descent=True)
+    settings = replace(replay.settings, descent=True, ground=ground)
     inputs = draw_inputs(vehicle, settings)
     saved = replay.runs
     until = np.hstack([saved[key][choice.run] for key in
                        ("end_time", "land_time", "drop_land_time") if key in saved])
     info, row, made = _fly(vehicle, settings, inputs, choice.run,
                            float(np.max(until[np.isfinite(until)], initial=0.0)), progress)
-    warnings = _differences(saved, choice.run, row, info)
+    warnings = [] if ground is not None else _differences(saved, choice.run, row, info)
     if warnings:
         warnings.insert(0, f"this flight differs from run {choice.run} of the report, which was "
                            "probably made by another version of ClusterDuck: run the study again")
@@ -546,23 +586,31 @@ def create(target, progress=None, say=None):
     if say:
         for warning in animation.warnings:
             say(f"Note: {warning}")
+    land = _map(report, animation, say)
+    if land is not None:  # fly it again down onto the real ground, which may not be the pad's height
+        if say:
+            say("Flying it again down onto the ground of the map")
+        again = record(replay, choice, progress, ground=land)
+        again.warnings = animation.warnings
+        animation = again
     out = os.path.join(report.folder, FILE)
     animation.save(out, report.data_token)
-    _map(report, animation, say)
     return out
 
 
 def _map(report, flight, say):
     """Fetch the landscape round the launch site, if there is one, and keep it beside the report.
-    Without it the animation has flat ground."""
+    Without it the animation has flat ground. Returns it, or None."""
     from . import terrain
 
     site = terrain.real_site(flight.meta["site"])
     if site is None:
-        return
+        return None
     try:
         land = terrain.fetch(site, terrain.needed_half(flight), say=say)
         land.save(os.path.join(report.folder, terrain.FILE), report.data_token)
+        return land
     except (ValueError, OSError) as exc:
         if say:
             say(f"No map: {exc}")
+        return None

@@ -6,11 +6,11 @@ ClusterDuck flies your rocket design hundreds of times on the computer, each tim
 
 ## Your first run
 
-1. Open the **Design** tab and choose **Open example…**, then pick `starter_G80T` or `cluster_4xH128W`. Or press **Browse…** to open an OpenRocket `.ork` file of your own, or drag one onto the window.
-2. Look at the cards: mass, centre of gravity (CG), centre of pressure (CP) and static margin. A margin below 1 calibre is flagged. See [The Design tab](help:design).
-3. Open the **Simulate** tab. The settings under *Essentials* are the ones most studies change. The defaults are sensible, so for a first try change nothing. See [The Simulate tab](help:simulate).
-4. Press **Run simulation**. A few hundred runs take from seconds to a few minutes.
-5. The **Reports** tab opens by itself with the finished report. See [Reports and charts](help:reports).
+1. In **Set up**, choose **Open example…**, then pick `starter_G80T` or `cluster_4xH128W`. Or press **Browse…** to open an OpenRocket `.ork` file of your own, or drag one onto the window.
+2. Look at the cards: mass, centre of gravity (CG), centre of pressure (CP) and static margin. A margin below 1 calibre is flagged. See [Set up: the design](help:design).
+3. Below the design, the *Settings* page holds the settings of the run. Those under *Essentials* are the ones most studies change. The defaults are sensible, so for a first try change nothing. *This run*, beside them, says what the run will do and, once a design has run, about how long it takes. See [Set up: the settings](help:simulate).
+4. Press **Run simulation** at the top right. A few hundred runs take from seconds to a few minutes; a bar under the button shows how far it has got.
+5. **Results** opens by itself on the finished report. See [Results and charts](help:reports).
 
 ## What to look at first
 
@@ -21,10 +21,12 @@ ClusterDuck flies your rocket design hundreds of times on the computer, each tim
 
 ## Where things are
 
-- The menu bar across the top: *File*, *View*, *Run* and *Help*.
-- Press **F1** at any time for the help page about the tab you are on.
-- Hover over a setting on the Simulate tab or in the Weather window for a line about it.
-- Dark mode is the box in the strip at the top, or *View* then *Dark mode*.
+- The window has three spaces: **Set up** (the design and the settings of the run), **Results** (the reports, with their charts and the [3D view](help:animation)) and **Recover** ([OhDuck!](help:ohduck), for a lost rocket). **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between them.
+- The strip at the top shows the design, its motors and static margin, the launch site and the weather. Click the site or the weather to change it.
+- The menu bar: *File*, *View*, *Run* and *Help*.
+- Press **F1** at any time for the help page about the part of the window you are in.
+- Hover over a setting in Set up or in the Weather window for a line about it.
+- Dark mode is under *View*, or press **Ctrl+D**.
 
 ## If something goes wrong
 

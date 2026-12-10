@@ -1,11 +1,11 @@
 # Weather
 
-The weather decides how far the rocket drifts and how its flight bends in the wind. Choose a model with *Weather model* on the Simulate tab, then press **Set up…** for the Weather window. It shows only the settings the chosen model uses, checks what you type, and says at the bottom what the next run will fly.
+The weather decides how far the rocket drifts and how its flight bends in the wind. Choose a model with *Weather model* in Set up's settings, then press **Set up…** for the Weather window. It shows only the settings the chosen model uses, checks what you type, and says at the bottom what the next run will fly.
 
 ## The models
 
 - **Auto** (the default) flies *Multilayer* if the design's saved simulation uses wind at several heights, and *Basic* otherwise.
-- **Basic:** one wind speed and direction at every height, in the standard atmosphere. Set the speed, direction, scatter and gusts on the Simulate tab.
+- **Basic:** one wind speed and direction at every height, in the standard atmosphere. Set the speed, direction, scatter and gusts in Set up's settings.
 - **Multilayer:** wind at several heights, as OpenRocket's multi-level wind. Each row is an altitude, a speed, the direction the wind blows *from*, and optional turbulence. Use *Copy from design* to start from the design's levels, or *Load CSV…*. Say whether altitudes are above sea level or above the launch site, and optionally set the temperature and pressure at the site.
 - **Advanced:** wind and air over height from a forecast, a balloon sounding or your own file.
 
@@ -21,7 +21,7 @@ The weather decides how far the rocket drifts and how its flight bends in the wi
 
 ## The site and time
 
-The site is not set here: pick it with *Launch site* under Essentials on the [Simulate tab](help:simulate), where it applies to every weather model. This window shows it, and forecasts and the nearest balloon station are found for it. The date and time are in **UTC**. Click the date to pick a day from the calendar: ‹ and › change the month, « and » the year, and the keys work too (arrows, Page Up and Page Down, Shift for a year, Home for today, Enter to pick). Days the chosen source has no weather for are struck through, and the foot of the calendar warns when you go too far back or ahead. *Now* empties the date, so the run uses the time it starts. A design still at OpenRocket's default site in Florida is refused until you give a real site.
+The site is not set here: pick it with *Launch site* under Essentials in Set up's [settings](help:simulate), where it applies to every weather model. This window shows it, and forecasts and the nearest balloon station are found for it. The date and time are in **UTC**. Click the date to pick a day from the calendar: ‹ and › change the month, « and » the year, and the keys work too (arrows, Page Up and Page Down, Shift for a year, Home for today, Enter to pick). Days the chosen source has no weather for are struck through, and the foot of the calendar warns when you go too far back or ahead. *Now* empties the date, so the run uses the time it starts. A design still at OpenRocket's default site in Florida is refused until you give a real site.
 
 ## What is sent over the internet
 

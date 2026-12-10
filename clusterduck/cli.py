@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import pathlib
 import re
@@ -33,7 +34,7 @@ from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, PendingStu
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
-from . import hardware, ohduck, parallel, safety
+from . import hardware, ohduck, parallel, safety, terrain, weatherdata
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
@@ -52,7 +53,12 @@ def _and(items):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="python -m clusterduck",
-        description="Monte Carlo of ignition timing and thrust noise for clustered rocket motors.")
+        description="Monte Carlo study of an OpenRocket design: clustered and staged motors, "
+                    "side boosters, ignition and thrust scatter, recovery and landing areas, "
+                    "real weather (forecasts, past forecasts, ensembles, balloon soundings), "
+                    "OhDuck recovery search maps and a 3D replay of a run. Units are given "
+                    "after each option: MSEC milliseconds, M/S metres per second, DEG degrees, "
+                    "PCT percent, M metres.")
     p.add_argument("design", nargs="?", help="OpenRocket .ork file")
     p.add_argument("--demo", action="store_true", help="run the bundled 3 x D12 example")
     p.add_argument("-m", "--motors", nargs="+", default=[], metavar="PATH",
@@ -73,7 +79,8 @@ def build_parser():
                         "the run nearest the median, flown again")
 
     g = p.add_argument_group("Monte Carlo")
-    g.add_argument("-n", "--runs", type=int, default=300)
+    g.add_argument("-n", "--runs", type=int, metavar="N", default=300,
+                   help="number of runs with scatter (default 300); run 0, the nominal flight without scatter, is flown as well")
     g.add_argument("--speed", choices=hardware.LEVELS, default=None,
                    help="how many of the computer's cores to use, worker processes that fly and "
                         "draw side by side: minimum (one), low, medium, high (all but one core; "
@@ -85,15 +92,17 @@ def build_parser():
                         "then stop")
     g.add_argument("--workers", type=int, default=None, metavar="N",
                    help="an exact number of worker processes, instead of --speed; 1 uses one core")
-    g.add_argument("--seed", type=int, default=1)
-    g.add_argument("--ignition-sigma", type=float, default=50.0, metavar="MS",
+    g.add_argument("--seed", type=int, metavar="N", default=1,
+                   help="starting point of the random numbers: the same seed gives the same results (default 1)")
+    g.add_argument("--ignition-sigma", type=float, default=50.0, metavar="MSEC",
                    help="ignition scatter in milliseconds (default 50)")
-    g.add_argument("--ignition-dist", choices=IGNITION_DISTRIBUTIONS, default="normal")
+    g.add_argument("--ignition-dist", choices=IGNITION_DISTRIBUTIONS, default="normal",
+                   help="shape of the ignition scatter (default normal)")
     g.add_argument("--fail-prob", type=float, default=0.0, metavar="PCT",
                    help="chance in percent that each motor fails to light")
     g.add_argument("--fail-motor", type=int, nargs="+", default=[], metavar="N",
                    help="motor number(s) that never light, to study a specific failure")
-    g.add_argument("--airstart-sigma", type=float, metavar="MS",
+    g.add_argument("--airstart-sigma", type=float, metavar="MSEC",
                    help="a motor that waits for the stage below (an air-start) lights its ignition "
                         "delay after that stage's burnout or ejection charge; scatter of that "
                         "delay in milliseconds (default: as --ignition-sigma)")
@@ -103,20 +112,22 @@ def build_parser():
     g.add_argument("--airstart-max-tilt", type=float, default=0.0, metavar="DEG",
                    help="do not light an air-started motor if the rocket is tilted more than this "
                         "from vertical (default 0: no limit)")
-    g.add_argument("--separation-sigma", type=float, default=0.0, metavar="MS",
+    g.add_argument("--separation-sigma", type=float, default=0.0, metavar="MSEC",
                    help="scatter of the delay between the event that separates a stage and its "
                         "separation, in milliseconds")
-    g.add_argument("--impulse-sigma", type=float, default=3.0, metavar="PCT")
-    g.add_argument("--burn-sigma", type=float, default=3.0, metavar="PCT")
+    g.add_argument("--impulse-sigma", type=float, default=3.0, metavar="PCT",
+                   help="scatter of each motor's total impulse, percent standard deviation (default 3)")
+    g.add_argument("--burn-sigma", type=float, default=3.0, metavar="PCT",
+                   help="scatter of each motor's burn time, percent standard deviation (default 3)")
     g.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                    help="random noise on each thrust curve, percent standard deviation")
-    g.add_argument("--noise-tau", type=float, default=30.0, metavar="MS",
+    g.add_argument("--noise-tau", type=float, default=30.0, metavar="MSEC",
                    help="how quickly the noise changes (correlation time)")
     g.add_argument("--misalign", type=float, default=0.0, metavar="DEG",
                    help="thrust misalignment, standard deviation per axis")
     g.add_argument("--no-breakdown", action="store_true",
                    help="skip the one-source-at-a-time comparison")
-    g.add_argument("--sweep", type=float, nargs="*", metavar="MS",
+    g.add_argument("--sweep", type=float, nargs="*", metavar="MSEC",
                    help="repeat at several ignition scatters (default 0 10 25 50 100 200)")
 
     g = p.add_argument_group("recovery (the parachutes and streamers saved in the design)")
@@ -133,25 +144,29 @@ def build_parser():
                    help="chance in percent that a motor's ejection charge does not fire")
 
     g = p.add_argument_group("launch conditions (default: from the saved OpenRocket simulation)")
-    g.add_argument("--wind", type=float, help="mean wind speed, m/s")
-    g.add_argument("--wind-from", type=float, default=270.0, help="compass degrees (default west)")
-    g.add_argument("--wind-sigma", type=float, default=0.0, help="run-to-run wind speed scatter, m/s")
-    g.add_argument("--wind-dir-sigma", type=float, default=0.0, help="run-to-run direction scatter, deg")
+    g.add_argument("--wind", type=float, metavar="M/S", help="mean wind speed, m/s")
+    g.add_argument("--wind-from", type=float, metavar="DEG", default=270.0, help="compass degrees (default west)")
+    g.add_argument("--wind-sigma", type=float, metavar="M/S", default=0.0, help="run-to-run wind speed scatter, m/s")
+    g.add_argument("--wind-dir-sigma", type=float, metavar="DEG", default=0.0, help="run-to-run direction scatter, deg")
     g.add_argument("--turbulence", type=float, default=0.0, metavar="PCT",
                    help="gusts as a percentage of mean wind")
-    g.add_argument("--rail-length", type=float, help="length of the launch rail or rod, m")
+    g.add_argument("--rail-length", type=float, metavar="M", help="length of the launch rail or rod, m")
     g.add_argument("--rail-travel", type=float, metavar="M",
                    help="distance the rocket is held (default: rail length less the height "
                         "of the aft launch lug above the tail)")
-    g.add_argument("--rail-angle", type=float, help="degrees from vertical")
-    g.add_argument("--rail-azimuth", type=float, default=0.0, help="compass direction of the tilt")
-    g.add_argument("--roll", type=float, default=0.0, help="rotate the rocket on the rail, deg")
-    g.add_argument("--altitude", type=float, help="launch site altitude, m")
-    g.add_argument("--lat", type=float,
+    g.add_argument("--rail-angle", type=float, metavar="DEG", help="degrees from vertical")
+    g.add_argument("--rail-azimuth", type=float, metavar="DEG", default=0.0, help="compass direction of the tilt")
+    g.add_argument("--roll", type=float, metavar="DEG", default=0.0, help="rotate the rocket on the rail, deg")
+    g.add_argument("--altitude", type=float, metavar="M", help="launch site altitude, m")
+    g.add_argument("--lat", type=float, metavar="DEG",
                    help="launch site latitude, with any weather model: it places the landing "
                         "map, the 3D ground and search maps, and advanced weather is fetched for "
                         "it (default: the design's)")
-    g.add_argument("--lon", type=float, help="launch site longitude, east positive")
+    g.add_argument("--lon", type=float, metavar="DEG", help="launch site longitude, east positive")
+    g.add_argument("--no-terrain", action="store_true",
+                   help="fly over flat ground at the pad's height instead of the real terrain "
+                        "(by default, with a launch site, the heights of the land round it are "
+                        "downloaded and the rocket lands on them)")
     g.add_argument("--site", choices=SITES,
                    help="a UK club launch site instead of --lat and --lon ("
                         + ", ".join(f"{k} {v[0].split(',')[0]}" for k, v in SITES.items()) + ")")
@@ -226,11 +241,13 @@ def build_parser():
     g = p.add_argument_group("rocket overrides and criteria")
     g.add_argument("--dry-mass", type=float, metavar="G", help="mass without any motors, grams")
     g.add_argument("--dry-cg", type=float, metavar="MM", help="CG without motors, mm from nose tip")
-    g.add_argument("--cd", type=float, help="use a constant drag coefficient")
+    g.add_argument("--cd", type=float, metavar="CD", help="use a constant drag coefficient")
     g.add_argument("--no-saved-calibration", action="store_true",
                    help="ignore mass/CG stored in the saved OpenRocket simulation")
-    g.add_argument("--aoa-limit", type=float, default=10.0, metavar="DEG")
-    g.add_argument("--min-speed", type=float, default=10.0, metavar="MS",
+    g.add_argument("--aoa-limit", type=float, default=10.0, metavar="DEG",
+                   help="angle of attack in boost that counts a run as over the limit in the "
+                        "results (default 10 deg)")
+    g.add_argument("--min-speed", type=float, default=10.0, metavar="M/S",
                    help="airspeed below which angle of attack is not scored (default 10 m/s)")
     return p
 
@@ -305,6 +322,13 @@ def advanced_weather(args, rocket, settings, folder, warnings, say=None):
     say = say or (lambda text: print(f"  {text}", flush=True))
     weather, elevation = obtain(request, folder, warnings, refresh=args.weather_refresh, say=say)
     settings.weather = weather
+    if request.source == "saved" and settings.site is not None:
+        away = saved_weather_distance(request.file, settings.site)
+        if away is not None and away > 5:
+            note = (f"the saved weather was downloaded for a place {away:,.0f} km from the "
+                    "launch site, and is flown here as it is")
+            print(f"  Note: {note}")
+            warnings.append(note)
     if elevation is None:
         return
     if args.altitude is None and not saved.get("altitude"):
@@ -313,6 +337,21 @@ def advanced_weather(args, rocket, settings, folder, warnings, say=None):
     elif abs(settings.altitude - elevation) > 100:
         warnings.append(f"the launch site altitude is {settings.altitude:g} m but the weather "
                         f"model's ground there is at {elevation:.0f} m")
+
+
+def saved_weather_distance(path, site):
+    """km between the place a saved weather.json was downloaded for and a site, or None if
+    the file does not say."""
+    try:
+        kept = weatherdata.load(path)[2]
+    except (ValueError, OSError):
+        return None
+    if kept.latitude is None or kept.longitude is None:
+        return None
+    a, b = (math.radians(v) for v in (kept.latitude, site[0]))
+    dlon = math.radians(site[1] - kept.longitude)
+    cos = math.sin(a) * math.sin(b) + math.cos(a) * math.cos(b) * math.cos(dlon)
+    return 6371.0 * math.acos(max(-1.0, min(1.0, cos)))
 
 
 def make_settings(args, rocket):
@@ -365,6 +404,45 @@ def flight_settings(args, rocket, vehicle, folder, say=None):
     return settings
 
 
+def add_terrain(args, rocket, settings, folder, warnings, say=None, heights=None):
+    """Fly over the real ground round the launch site: download (or read the kept) heights into
+    settings.ground. Without a real launch site, with --no-terrain, or if the heights cannot be
+    had, the ground stays flat at the pad's height, and why is added to warnings. A basic-weather
+    launch whose altitude was never set takes the pad's height above sea level from the terrain.
+    Returns a sentence saying what was done, or None."""
+    say = say or (lambda text: print(f"  {text}", flush=True))
+    if getattr(args, "no_terrain", False):
+        return None
+    site = terrain.real_site(settings.site)
+    if site is None:
+        return None
+    try:
+        land = terrain.cached_heights(site, terrain.LARGEST, folder, say=say, **(
+            {} if heights is None else {"get": heights}))
+    except (ValueError, OSError) as exc:
+        warnings.append(f"flown over flat ground, because the terrain could not be had: {exc}")
+        return None
+    settings.ground = land
+    text = (f"Terrain: flown over the real ground within {land.half / 1000:g} km of the pad "
+            f"({land.heights.min():+.0f} to {land.heights.max():+.0f} m of the pad's height)")
+    if (settings.weather is None and args.altitude is None
+            and not rocket.conditions.get("altitude") and np.isfinite(land.pad_height)):
+        settings.altitude = max(float(land.pad_height), 0.0)
+        text += f"; launch site altitude taken from it: {settings.altitude:.0f} m"
+    return text
+
+
+def outside_terrain(study, margin=0.98):
+    """How many runs ended beyond the reach of the terrain that was flown over."""
+    land = study.settings.ground
+    info = study.info
+    if land is None or "land_east" not in info:
+        return 0
+    east, north = np.asarray(info["land_east"], float), np.asarray(info["land_north"], float)
+    far = np.nanmax(np.abs(np.column_stack([east, north])), axis=1, initial=0.0)
+    return int(np.count_nonzero(far > margin * land.half))
+
+
 def validate(parser, args):
     if args.runs < 1:
         parser.error("--runs must be at least 1")
@@ -386,7 +464,7 @@ def validate(parser, args):
         parser.error("--airstart-fail is a percentage between 0 and 100")
     if args.airstart_sigma is not None and args.airstart_sigma < 0:
         parser.error("--airstart-sigma must not be negative")
-    if not 0 <= args.airstart_max_tilt < 180:
+    if not 0 <= args.airstart_max_tilt <= 180:
         parser.error("--airstart-max-tilt is an angle in degrees, 0 (no limit) to 180")
     for name in ("ignition_sigma", "impulse_sigma", "burn_sigma", "noise", "misalign",
                  "wind_sigma", "wind_dir_sigma", "turbulence", "delay_sigma", "separation_sigma"):
@@ -735,6 +813,13 @@ def _main(argv):
         settings = flight_settings(args, rocket, vehicle, folder)
     except (ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
+    terrain_note = None
+    if case is None and not (args.search_pack and not args.study_too):  # the search makes its own
+        terrain_note = add_terrain(args, rocket, settings, folder, vehicle.warnings)
+        if terrain_note:
+            print(f"  {terrain_note}")
+        elif vehicle.warnings and vehicle.warnings[-1].startswith("flown over flat ground"):
+            print(f"  Note: {vehicle.warnings[-1]}")
     if model != "basic":
         print(f"  Weather: {describe(settings)}")
         unused = [name for name, given in (("--wind", args.wind is not None),
@@ -748,7 +833,15 @@ def _main(argv):
             print("  Note: the design saves a multi-level wind; flying basic weather as asked")
         print(f"  Launch: rail {settings.rail_length:g} m at {settings.rail_angle:g} deg, "
               f"wind {settings.wind:g} m/s from {settings.wind_from:g} deg")
+        if args.lat is not None and args.altitude is None and "altitude taken" not in (terrain_note or ""):
+            print(f"  Note: the launch site moved but its altitude is still the design's, "
+                  f"{settings.altitude:g} m; give --altitude for the new site")
     print(f"  Attitude held for {settings.rail_travel:.3f} m of travel")
+
+    if case is None and not (args.search_pack and not args.study_too):
+        heavy = hardware.memory_warning(settings.runs, settings.descent, hardware.detect())
+        if heavy:
+            print(f"  Warning: {heavy}")
 
     started = time.time()
 
@@ -786,6 +879,11 @@ def _main(argv):
     if (study.metrics["status"] == 0).any():
         vehicle.warnings.append("some runs reached the simulation time limit before apogee")
     vehicle.warnings.extend(recovery_warnings(rocket, study))
+    beyond = outside_terrain(study)
+    if beyond:
+        vehicle.warnings.append(f"{beyond} of the runs ended within 2 % of the edge of the terrain "
+                                f"({settings.ground.half / 1000:g} km from the pad) or beyond it: "
+                                "there the ground is taken to be as high as the edge")
     if settings.weather is not None:
         highest, top = float(np.nanmax(study.info["apogee"])), settings.weather.top(settings.altitude)
         if highest > top:

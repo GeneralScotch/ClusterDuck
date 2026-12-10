@@ -13,10 +13,11 @@ attitude drawn for it is only for show.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import plume
 from .animation import ABOARD, CANOPY, ENDED, FLYING, LANDED, NOSE_FIRST, RAIL, TUMBLING
 
 STAGE_COLOURS = ((212, 63, 53), (47, 111, 196), (237, 142, 32), (64, 153, 82), (140, 86, 182),
@@ -32,6 +33,7 @@ OPENING = 0.7       # s for a canopy to fill
 SMOKE_LIFE = 7.0    # s a puff of smoke lasts
 SMOKE_STEP = 0.04   # s between puffs
 FOV = 40.0          # deg, up and down
+SUN = tuple(np.array([0.35, -0.5, 0.8]) / np.linalg.norm([0.35, -0.5, 0.8]))  # towards the sun
 
 
 # --- turning and projecting ------------------------------------------------
@@ -588,14 +590,19 @@ class Drawing:
     solids: list   # (Mesh, 4 x 4 matrix), lit
     glows: list    # (Mesh, 4 x 4 matrix), see-through and bright
     lines: list    # (points (n, 3), (r, g, b, opacity), width, True for separate pairs)
-    puffs: tuple   # (centres (n, 3), sizes (n,) m, opacities (n,) 0..1)
+    puffs: tuple   # (centres (n, 3), sizes (n,) m, opacities (n,) 0..1), and in High quality
+    #                (colours (n, 3) uint8, turns (n,) rad, pictures (n,) 0..3) as well
     labels: list   # (point, text, (r, g, b))
+    lights: list = field(default_factory=list)  # (point, (r, g, b) 0..1, reach m) of flames
+    decals: list = field(default_factory=list)  # (point, radius m, (r, g, b, opacity) 0..1)
+    additive: bool = False  # the glows give light: added to what is behind them
 
 
 class Scene:
-    """Everything needed to draw an animation: made once, then asked frame by frame."""
+    """Everything needed to draw an animation: made once, then asked frame by frame. physics:
+    flames and smoke worked out from the exhaust's physics (plume.py), as High quality has them."""
 
-    def __init__(self, animation, vehicle, sides=24):
+    def __init__(self, animation, vehicle, sides=24, physics=False):
         self.animation = animation
         meta = animation.meta
         self.meshes = stage_meshes(vehicle, sides)
@@ -608,7 +615,8 @@ class Scene:
         self.flame = flame_mesh()
         self.pad = self._pad(vehicle)
         self.length, self.diameter = float(vehicle.length), float(vehicle.diameter)
-        self.smoke = self._smoke()
+        self.exhaust = plume.Exhaust(animation, self.playback) if physics else None
+        self.smoke = None if physics else self._smoke()
         points = np.vstack([np.zeros(3)] + [self.playback.path(k, self.playback.end)
                                             for k in self.playback.bodies])
         self.low, self.high = points.min(axis=0), points.max(axis=0)
@@ -706,14 +714,17 @@ class Scene:
         """The things to draw at a moment; the three switches each leave out only their own."""
         p = self.playback
         solids, glows, lines, names = [(self.pad, np.eye(4))], [], [], []
+        rich = effects and self.exhaust is not None
+        poses = []
         for k in p.bodies:
             if not p.exists(k, time):
                 continue
             pose = p.pose(k, time)
+            poses.append(pose)
             colour = STAGE_COLOURS[k % len(STAGE_COLOURS)]
             model = placed(pose.attitude, pose.origin)
             solids += [(self.meshes[s], model) for s in pose.members]
-            if effects:
+            if effects and not rich:
                 glows += [self._flame(pose, motor, newtons, time)
                           for motor, newtons in pose.thrust.items()]
             for device, where, stretch, tied in self._chutes(pose):
@@ -737,21 +748,12 @@ class Scene:
             if labels:
                 said = "Rocket" if len(pose.members) > 1 and k == 0 else p.names[k]
                 names.append((pose.centre + (0.0, 0.0, 0.6 * pose.size), said, colour))
-            if pose.state == LANDED and ground:
-                self._ground_mark(pose, ground, lines, names if labels else None)
-        return Drawing(solids, glows, lines, self._puffs(time) if effects else _NONE, names)
-
-    def _ground_mark(self, pose, ground, lines, names):
-        """The simulation lands everything at the pad's height: say where the ground differs."""
-        east, north = pose.position[:2]
-        height = float(ground(east, north))
-        if abs(height) < 3.0:
-            return
-        top = (east, north, height)
-        lines.append((np.array([(east, north, 0.0), top]), (255, 230, 80, 255), 2.0, False))
-        if names is not None:
-            said = f"ground here is {abs(height):.0f} m {'higher' if height > 0 else 'lower'}"
-            names.append((np.array(top) + (0.0, 0.0, 1.0), said, (150, 130, 20)))
+        if not rich:
+            return Drawing(solids, glows, lines, self._puffs(time) if effects else _NONE, names)
+        made = self.exhaust.frame(time, poses, ground)
+        for vertices, colours, triangles in made.flames:
+            glows.append((Mesh(vertices, np.zeros_like(vertices), colours, triangles), np.eye(4)))
+        return Drawing(solids, glows, lines, made.puffs, names, made.lights, made.decals, True)
 
     def _flame(self, pose, motor, newtons, time):
         spec = self.motors[motor]

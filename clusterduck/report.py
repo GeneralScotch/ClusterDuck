@@ -9,6 +9,7 @@ import io
 import math
 import os
 import pickle
+import re
 import uuid
 import warnings
 from dataclasses import dataclass
@@ -754,7 +755,8 @@ def figure_descent(vehicle, study):
         ax.plot(t, np.where(flying, mid, np.nan), color=BLUE, lw=1.6, label="median")
         ax.plot(t, sign * track[key][0], color=ORANGE, lw=1.2, label="nominal")
         if key == "vz":  # the climb is left off: only the way down
-            top = np.nanmax(np.where(flying, high, np.nan))
+            shown = np.where(flying, high, np.nan)
+            top = np.nanmax(shown) if np.isfinite(shown).any() else np.nan  # nanmax of nothing warns
             ax.set_ylim(0, max(float(top), 1.0) * 1.1 if np.isfinite(top) else 10.0)
         ax.set_title(title)
         ax.set_ylabel(unit)
@@ -1192,7 +1194,7 @@ def headline(vehicle, study):
         ("Speed off the rail, 5th percentile", f"{pct('exit_speed', 5):.1f} m/s",
          f"nominal {m['exit_speed'][0]:.1f} m/s"),
         ("All motors burning at rail exit",
-         f"{100 * np.mean(exit_lit == commanded):.0f} %", f"of runs ({commanded} motors)"),
+         f"{100 * np.mean(exit_lit == commanded):.0f} %", f"of runs ({commanded} motor{'' if commanded == 1 else 's'})"),
         ("Tilt at burnout, 95th percentile", f"{pct('burnout_tilt', 95):.1f} deg",
          f"nominal {m['burnout_tilt'][0]:.1f} deg"),
         ("Apogee, median", f"{pct('apogee', 50):.0f} m",
@@ -1209,7 +1211,22 @@ def headline(vehicle, study):
         ratio = single_motor_check(vehicle)
         rows.append(("Thrust-to-weight on a single motor", f"{ratio:.1f}",
                      "can leave the pad alone" if ratio > 1 else "cannot lift off alone"))
-    return rows
+    return [_tidy(*row) for row in rows]
+
+
+def _tidy(label, value, detail):
+    """A headline row with no 'nan' in it: a figure that no run gave becomes a dash."""
+    if re.match(r"[-+]?nan\b", value):
+        value = "-"
+    detail = re.sub(r"[-+]?\bnan\b(?: (?:N m|m/s|deg|cal|mm|s|m)\b)?", "-", detail)
+    return label, value, detail
+
+
+def stage_names(rocket):
+    """Each stage's name, with its number added where two stages share a name."""
+    labels = [stage.label for stage in rocket.stages]
+    return [f"{label} (stage {i + 1})" if labels.count(label) > 1 else label
+            for i, label in enumerate(labels)]
 
 
 def recovery_headline(vehicle, study, pct):
@@ -1220,19 +1237,29 @@ def recovery_headline(vehicle, study, pct):
              f"nominal {m['landing_distance'][0]:.0f} m"),
             ("Landed under recovery", f"{100 * np.mean(landing == 1):.1f} %",
              f"{np.sum(landing == 2)} without, {np.sum(landing == 3)} deployed under thrust, "
-             f"{np.sum(landing == 0)} timed out")]
+             f"{np.sum(landing == 0)} timed out"
+             + (f", {np.sum(landing == 4)} never left the rail" if np.any(landing == 4) else ""))]
     limit = vehicle.rocket.recovery_speed_warning
     fast = 100 * np.mean(np.nan_to_num(m["max_deploy_speed"][1:]) > limit)
-    rows.append(("Fastest deployment, 95th percentile", f"{pct('max_deploy_speed', 95):.1f} m/s",
-                 f"{fast:.0f} % of runs over {limit:g} m/s, nominal {m['max_deploy_speed'][0]:.1f} m/s"))
+    if np.isfinite(m["max_deploy_speed"]).any():
+        rows.append(("Fastest deployment, 95th percentile",
+                     f"{pct('max_deploy_speed', 95):.1f} m/s",
+                     f"{fast:.0f} % of runs over {limit:g} m/s, "
+                     f"nominal {_number(m['max_deploy_speed'][0], '.1f')} m/s"))
+    else:
+        rows.append(("Fastest deployment", "none", "no recovery device opened in any run"))
     if any(d.deploy_event == "ejection" for d in vehicle.rocket.recovery):
         vz = m["eject_vz"][1:]
         fired = np.isfinite(vz)
         climbing = 100 * np.mean(vz[fired] > 0) if fired.any() else math.nan
-        rows.append(("Ejection charge fires while still climbing", f"{climbing:.0f} %",
-                     f"vertical speed then {pct('eject_vz', 5):+.1f} to {pct('eject_vz', 95):+.1f} m/s "
-                     f"(5th-95th), nominal {m['eject_vz'][0]:+.1f} m/s; "
-                     f"no charge fired in {np.sum(~fired)} runs"))
+        if not fired.any():
+            rows.append(("Ejection charge fires while still climbing", "none fired",
+                         f"no charge fired in any of the {len(vz)} runs"))
+        else:
+            rows.append(("Ejection charge fires while still climbing", f"{climbing:.0f} %",
+                         f"vertical speed then {pct('eject_vz', 5):+.1f} to "
+                         f"{pct('eject_vz', 95):+.1f} m/s (5th-95th), nominal "
+                         f"{m['eject_vz'][0]:+.1f} m/s; no charge fired in {np.sum(~fired)} runs"))
     for j, device in enumerate(vehicle.rocket.recovery):
         key = f"descent_rate_{j + 1}"
         if np.isfinite(m[key][1:]).any():
@@ -1248,7 +1275,7 @@ def write_csv(path, vehicle, study):
     metric_names = [k for k in m if k != "status"]
     header = ["run", "status"] + metric_names
     for j in range(vehicle.n_motors):
-        header += [f"motor{j + 1}_ignition_s", f"motor{j + 1}_impulse_scale",
+        header += [f"motor{j + 1}_lit", f"motor{j + 1}_ignition_s", f"motor{j + 1}_impulse_scale",
                    f"motor{j + 1}_burn_scale", f"motor{j + 1}_misalign_y_deg",
                    f"motor{j + 1}_misalign_z_deg"]
     with open(path, "w", newline="", encoding="utf-8") as handle:
@@ -1259,7 +1286,9 @@ def write_csv(path, vehicle, study):
             row += [LANDING[int(m[k][i])] if k == "landing"
                     else f"{m[k][i]:.6g}" if np.isfinite(m[k][i]) else "" for k in metric_names]
             for j in range(vehicle.n_motors):
-                row += [f"{inp.ignition[i, j]:.4f}" if inp.lit[i, j] else "failed",
+                # numbers only, so that a spreadsheet reads the column as numbers
+                row += [int(bool(inp.lit[i, j])),
+                        f"{inp.ignition[i, j]:.4f}" if inp.lit[i, j] else "",
                         f"{inp.impulse_scale[i, j]:.4f}", f"{inp.burn_scale[i, j]:.4f}",
                         f"{math.degrees(inp.misalign_y[i, j]):.4f}",
                         f"{math.degrees(inp.misalign_z[i, j]):.4f}"]
@@ -1283,15 +1312,17 @@ def rocket_rows(vehicle):
     stages = vehicle.rocket.stages
     for count in range(1, vehicle.n_stages):
         s = vehicle.stacks[count - 1].static_summary()["burnout"]
-        names = " + ".join(stage.label for stage in stages[:count])
+        names = " + ".join(stage_names(vehicle.rocket)[:count])
         info.append((f"{names} alone, motors burnt out",
                      f"mass {s['mass'] * 1000:.0f} g, CG {s['cg'] * 1000:.0f} mm, "
                      f"CP {s['cp'] * 1000:.0f} mm, margin {s['margin']:.2f} cal"))
     motors = []
     for i, (slot, curve) in enumerate(zip(vehicle.rocket.slots, vehicle.curves)):
         when = f"{delay[i]:.2f} s" if commanded[i] else "never"
+        stage = stage_names(vehicle.rocket)[slot.stage]
         mount = (slot.mount_name if vehicle.n_stages == 1
-                 else f"{slot.mount_name} ({stages[slot.stage].label})")
+                 or stages[slot.stage].label.lower() in slot.mount_name.lower()
+                 else f"{slot.mount_name} ({stage})")
         motors.append((str(i + 1), curve.designation, mount,
                        f"{slot.y * 1000:+.1f}, {slot.z * 1000:+.1f}",
                        f"{curve.total_impulse:.1f} N s", f"{curve.burn_time:.2f} s", when, curve.source))
@@ -1451,8 +1482,9 @@ def staging_headline(vehicle, study, pct):
     """Tiles for the separations, the air-start and where what separated came down."""
     m = study.metrics
     rows = []
+    names = stage_names(vehicle.rocket)
     for k in range(1, vehicle.n_stages):
-        name = vehicle.rocket.stages[k].label
+        name = names[k]
         never = int(np.sum(~np.isfinite(m[f"sep_time_{k}"][1:])))
         if never == len(m[f"sep_time_{k}"]) - 1:
             rows.append((f"Separation of {name}", "never", "in any run"))
@@ -1472,7 +1504,7 @@ def staging_headline(vehicle, study, pct):
     for k in range(1, vehicle.n_stages):
         key = f"drop_distance_{k}"
         if key in m and np.isfinite(m[key][1:]).any():
-            name = vehicle.rocket.stages[k].label
+            name = names[k]
             rows.append((f"{name} landing distance, 95th percentile", f"{pct(key, 95):.0f} m",
                          f"farthest {np.nanmax(m[key][1:]):.0f} m, nominal "
                          f"{_number(m[key][0], '.0f')} m; hits the ground at "
@@ -1484,8 +1516,9 @@ def staging_rows(vehicle, study):
     """What happened at each separation and at the air-start: median, 5th-95th, nominal."""
     m = study.metrics
     rows = []
+    names = stage_names(vehicle.rocket)
     for k in range(1, vehicle.n_stages):
-        name = vehicle.rocket.stages[k].label
+        name = names[k]
         for key, label, spec in ((f"sep_time_{k}", "time since first ignition (s)", ".2f"),
                                  (f"sep_altitude_{k}", "altitude (m)", ".0f"),
                                  (f"sep_speed_{k}", "speed (m/s)", ".1f"),
@@ -1521,7 +1554,7 @@ def staging_outcome_rows(vehicle, study):
                              f"{int(mask.sum())} runs"))
     for k in range(1, vehicle.n_stages):
         never = int(np.sum(~np.isfinite(m[f"sep_time_{k}"][runs])))
-        rows.append((f"{vehicle.rocket.stages[k].label} never separated", f"{never} runs",
+        rows.append((f"{stage_names(vehicle.rocket)[k]} never separated", f"{never} runs",
                      f"{vehicle.rocket.stages[k].separation}"))
     return rows
 
@@ -1537,14 +1570,14 @@ def dropped_rows(vehicle, study):
         values = m[key][1:]
         landed = np.isfinite(values)
         if not landed.any():
-            rows.append((vehicle.rocket.stages[k].label, "never landed", "", "", "", ""))
+            rows.append((stage_names(vehicle.rocket)[k], "never landed", "", "", "", ""))
             continue
         rates = m[f"drop_rate_{k}"][1:]
         opened = np.zeros(len(values), bool)
         for j, device in enumerate(vehicle.rocket.recovery):
             if device.stage >= k:
                 opened |= np.isfinite(m[f"deploy_time_{j + 1}"][1:])
-        rows.append((vehicle.rocket.stages[k].label,
+        rows.append((stage_names(vehicle.rocket)[k],
                      f"{100 * landed.mean():.0f} %",
                      f"{np.median(values[landed]):.0f} / {np.percentile(values[landed], 95):.0f} / "
                      f"{values[landed].max():.0f}",
@@ -1657,7 +1690,11 @@ def write_report(folder, vehicle, study, variants=None, sweep_results=None, sour
             vehicle.warnings.append(f"this report cannot be animated: {exc}")
     parts = [f"<h1>Cluster ignition Monte Carlo: {html.escape(vehicle.rocket.name)}</h1>",
              f"<p>{s.runs} random runs (seed {s.seed}) compared with a nominal run without scatter. "
-             f"Time zero is the first motor to light. Weather: {html.escape(describe(s))}.</p>"]
+             f"Time zero is the first motor to light. Weather: {html.escape(describe(s))}."
+             + (f" Ground: the real terrain within {s.ground.half / 1000:g} km of the pad, "
+                "so rockets land at the height of the ground they reach "
+                f"(heights: Terrain Tiles).</p>" if getattr(s, "ground", None) is not None
+                else " Ground: flat, at the pad's height.</p>")]
     parts.append(f"<div class=safety><b>{safety.TITLE}</b><ul>"
                  + "".join(f"<li>{html.escape(point)}</li>" for point in safety.POINTS) + "</ul></div>")
     if vehicle.warnings:

@@ -27,20 +27,22 @@ COLOURS = {False: {"sky": (92, 138, 196), "horizon": (197, 214, 232), "ground": 
 # OpenGL's own numbers
 TRIANGLES, LINES, LINE_STRIP, QUADS = 0x0004, 0x0001, 0x0003, 0x0007
 DEPTH_TEST, BLEND, LIGHTING, LIGHT0, NORMALIZE = 0x0B71, 0x0BE2, 0x0B50, 0x4000, 0x0BA1
+LIGHT1 = 0x4001
 COLOR_MATERIAL, FOG, TEXTURE_2D, LINE_SMOOTH = 0x0B57, 0x0B60, 0x0DE1, 0x0B20
 OFFSET_FILL, MULTISAMPLE = 0x8037, 0x809D
 PROJECTION, MODELVIEW = 0x1701, 0x1700
 VERTEX_ARRAY, NORMAL_ARRAY, COLOR_ARRAY, COORD_ARRAY = 0x8074, 0x8075, 0x8076, 0x8078
 FLOAT, UBYTE, UINT = 0x1406, 0x1401, 0x1405
 RGB, RGBA = 0x1907, 0x1908
-SRC_ALPHA, ONE_MINUS_SRC_ALPHA = 0x0302, 0x0303
+SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE = 0x0302, 0x0303, 1
 _TYPES = {"i": ctypes.c_int, "u": ctypes.c_uint, "f": ctypes.c_float, "p": ctypes.c_void_p,
           "b": ctypes.c_ubyte}
 _FUNCTIONS = {  # name: argument types
     "glViewport": "iiii", "glClearColor": "ffff", "glClear": "u", "glEnable": "u",
     "glDisable": "u", "glMatrixMode": "u", "glLoadMatrixf": "p", "glLoadIdentity": "",
     "glMultMatrixf": "p", "glPushMatrix": "", "glPopMatrix": "", "glDepthMask": "b",
-    "glBlendFunc": "uu", "glLightfv": "uup", "glLightModeli": "ui", "glLightModelfv": "up",
+    "glBlendFunc": "uu", "glLightfv": "uup", "glLightf": "uuf", "glLightModeli": "ui",
+    "glLightModelfv": "up",
     "glColorMaterial": "uu", "glEnableClientState": "u", "glDisableClientState": "u",
     "glVertexPointer": "iuip", "glNormalPointer": "uip", "glColorPointer": "iuip",
     "glTexCoordPointer": "iuip", "glDrawElements": "uiup", "glDrawArrays": "uii",
@@ -222,6 +224,11 @@ def _font(size):
         except OSError:
             continue
     return ImageFont.load_default()
+
+
+def _some(puffs, chosen):
+    """The puffs chosen, as a puffs tuple."""
+    return tuple(part[chosen] for part in puffs)
 
 
 def _next_power(value):
@@ -414,10 +421,17 @@ class Renderer:
         else:
             gl.glDisable(FOG)
         self._ground()
-        self._solids(drawing.solids)
+        self._solids(drawing.solids, drawing.lights)
         self._lines(drawing.lines)
-        self._glows(drawing.glows)
-        self._puffs(drawing.puffs, world)
+        if drawing.additive:  # smoke behind the flames, the flames' light, then smoke in front
+            far = self._behind(drawing.puffs, drawing.lights, world)
+            self._puffs(_some(drawing.puffs, far), world)
+            self._decals(drawing.decals)
+            self._glows(drawing.glows, additive=True)
+            self._puffs(_some(drawing.puffs, ~far), world)
+        else:
+            self._glows(drawing.glows)
+            self._puffs(drawing.puffs, world)
         gl.glDisable(FOG)
         matrix = projection @ world
         self._labels(drawing.labels, matrix, width, height, credit, overlay)
@@ -479,9 +493,9 @@ class Renderer:
         for points, rgba in self.ground_lines:
             self._line(points, rgba, 1.0, True)
 
-    def _solids(self, solids):
+    def _solids(self, solids, lights=()):
         gl = self.gl
-        light = np.array([0.35, -0.5, 0.8, 0.0], np.float32)   # towards the sun
+        light = np.array([*scene.SUN, 0.0], np.float32)   # towards the sun
         ambient = np.array([0.5, 0.5, 0.52, 1.0], np.float32)
         sun = np.array([0.65, 0.63, 0.6, 1.0], np.float32)
         gl.glEnable(LIGHTING)
@@ -493,6 +507,7 @@ class Renderer:
         gl.glEnable(COLOR_MATERIAL)
         gl.glColorMaterial(0x0408, 0x1602)
         gl.glEnable(NORMALIZE)
+        self._flame_light(lights)
         gl.glEnableClientState(COLOR_ARRAY)
         gl.glEnableClientState(NORMAL_ARRAY)
         for part, placing in solids:
@@ -507,7 +522,24 @@ class Renderer:
             gl.glPopMatrix()
         gl.glDisableClientState(NORMAL_ARRAY)
         gl.glDisableClientState(COLOR_ARRAY)
+        gl.glDisable(LIGHT1)
         gl.glDisable(LIGHTING)
+
+    def _flame_light(self, lights):
+        """The flames light what is near them, fading as one over the distance squared past
+        their reach. Given in the world, as the view is set when this is called."""
+        gl = self.gl
+        if not lights:
+            gl.glDisable(LIGHT1)
+            return
+        point, colour, reach = lights[0]
+        gl.glEnable(LIGHT1)
+        for setting, values in ((0x1203, (*point, 1.0)), (0x1201, (*colour, 1.0)),
+                                (0x1200, (0.0, 0.0, 0.0, 1.0)), (0x1202, (0.0, 0.0, 0.0, 1.0))):
+            gl.glLightfv(LIGHT1, setting, np.array(values, np.float32).ctypes.data)
+        gl.glLightf(LIGHT1, 0x1207, 1.0)                      # steady,
+        gl.glLightf(LIGHT1, 0x1208, 0.0)                      # in proportion,
+        gl.glLightf(LIGHT1, 0x1209, 1.0 / max(reach, 0.1) ** 2)  # and squared
 
     def _line(self, points, rgba, width, pairs):
         gl = self.gl
@@ -524,10 +556,10 @@ class Renderer:
         for points, rgba, width, pairs in lines:
             self._line(points, rgba, width, pairs)
 
-    def _glows(self, glows):
+    def _glows(self, glows, additive=False):
         gl = self.gl
         gl.glEnable(BLEND)
-        gl.glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
+        gl.glBlendFunc(SRC_ALPHA, ONE if additive else ONE_MINUS_SRC_ALPHA)
         gl.glDepthMask(0)
         gl.glEnableClientState(COLOR_ARRAY)
         for part, placing in glows:
@@ -539,33 +571,106 @@ class Renderer:
             gl.glPopMatrix()
         gl.glDisableClientState(COLOR_ARRAY)
         gl.glDepthMask(1)
+        gl.glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
 
-    def _puffs(self, puffs, world):
-        centres, sizes, opacities = puffs
-        if not len(centres):
-            return
+    def _soft_texture(self):
+        """A round blob, see-through towards its edge."""
         if "puff" not in self.textures:
             across = np.linspace(-1, 1, 64)
             falloff = np.clip(1 - across[None, :] ** 2 - across[:, None] ** 2, 0, 1)
             image = np.full((64, 64, 4), 255, np.uint8)
             image[..., 3] = (255 * falloff).astype(np.uint8)
             self.texture("puff", Image.fromarray(image, "RGBA"), mipmaps=False)
+        return self.textures["puff"][0]
+
+    def _decals(self, decals):
+        """Glow on the ground below flames, added to what is there."""
+        if not decals:
+            return
         gl = self.gl
-        right, up = world[0, :3], world[1, :3]
-        order = np.argsort(centres @ world[2, :3])  # the furthest first
+        name = self._soft_texture()
+        gl.glEnable(BLEND)
+        gl.glBlendFunc(SRC_ALPHA, ONE)
+        gl.glDepthMask(0)
+        gl.glEnable(TEXTURE_2D)
+        gl.glBindTexture(TEXTURE_2D, name)
+        gl.glEnableClientState(COORD_ARRAY)
+        coordinates = np.array([(0, 0), (1, 0), (1, 1), (0, 1)], np.float32)
+        for point, radius, (red, green, blue, opacity) in decals:
+            corners = np.asarray(point, np.float32) + np.array(
+                [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], np.float32) * radius
+            corners = np.ascontiguousarray(corners, np.float32)
+            gl.glColor4f(red, green, blue, opacity)
+            gl.glVertexPointer(3, FLOAT, 0, corners.ctypes.data)
+            gl.glTexCoordPointer(2, FLOAT, 0, coordinates.ctypes.data)
+            gl.glDrawArrays(QUADS, 0, 4)
+        gl.glDisableClientState(COORD_ARRAY)
+        gl.glDisable(TEXTURE_2D)
+        gl.glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(1)
+
+    @staticmethod
+    def _behind(puffs, lights, world):
+        """Which puffs are further from the camera than the flames."""
+        centres = puffs[0]
+        if not lights or not len(centres):
+            return np.ones(len(centres), bool)
+        return centres @ world[2, :3] < np.asarray(lights[0][0]) @ world[2, :3]
+
+    def _puffs(self, puffs, world):
+        centres, sizes, opacities = puffs[:3]
+        if not len(centres):
+            return
+        gl = self.gl
+        right, up, back = world[0, :3], world[1, :3], world[2, :3]
+        order = np.argsort(centres @ back)  # the furthest first
         centres, half = centres[order], (sizes[order] / 2)[:, None]
-        corners = np.stack([centres + half * (-right - up), centres + half * (right - up),
-                            centres + half * (right + up), centres + half * (-right + up)], 1)
-        corners = np.ascontiguousarray(corners.reshape(-1, 3), np.float32)
-        coordinates = np.tile(np.array([(0, 0), (1, 0), (1, 1), (0, 1)], np.float32),
-                              (len(centres), 1))
-        colours = np.full((len(corners), 4), 215, np.uint8)
-        colours[:, 3] = np.repeat((255 * np.clip(opacities[order], 0, 1)).astype(np.uint8), 4)
+        square = np.array([(0, 0), (1, 0), (1, 1), (0, 1)], np.float32)
+        if len(puffs) > 3:  # High quality: turned, textured, coloured and lit by the sun
+            colours, turns, pictures = (part[order] for part in puffs[3:])
+            cos, sin = np.cos(turns)[:, None], np.sin(turns)[:, None]
+            across, upward = cos * right + sin * up, cos * up - sin * right
+            ways = np.stack([-across - upward, across - upward, across + upward,
+                             -across + upward], 1)
+            # each corner as if on a ball facing the camera, lit by the sun from its side: its
+            # way out, 0.53 (+-across +-upward) + 0.66 back, is one long, so the light on it is
+            sun = np.asarray(scene.SUN)
+            towards = float(back @ sun)
+            side, high = (cos * (right @ sun) + sin * (up @ sun),
+                          cos * (up @ sun) - sin * (right @ sun))
+            sunny = np.clip(0.53 * np.hstack([-side - high, side - high, side + high,
+                                              -side + high]) + 0.66 * towards, 0.0, 1.0)
+            thin = 1 - np.clip(opacities[order], 0, 1)[:, None]
+            # it is lit by the sky as well, and thin smoke between the camera and the sun glows
+            # with the light it scatters forward
+            glare = 0.3 * thin * max(-towards, 0.0) ** 2
+            light = 0.72 + 0.4 * sunny + glare
+            shade = np.clip(colours[:, None, :] * light[..., None], 0, 255)
+            colours = np.empty((len(centres), 4, 4), np.uint8)
+            colours[..., :3] = shade
+            colours[..., 3] = (255 * np.clip(opacities[order], 0, 1))[:, None]
+            colours = colours.reshape(-1, 4)
+            corners = (centres[:, None, :] + half[:, :, None] * ways).reshape(-1, 3)
+            cells = np.c_[pictures % 2, pictures // 2].astype(np.float32) * 0.5
+            coordinates = (cells[:, None, :] + 0.5 * square[None, :, :]).reshape(-1, 2)
+            texture = self._smoke_texture()
+        else:
+            corners = np.stack([centres + half * (-right - up), centres + half * (right - up),
+                                centres + half * (right + up), centres + half * (-right + up)],
+                               1).reshape(-1, 3)
+            coordinates = np.tile(square, (len(centres), 1))
+            colours = np.full((len(corners), 4), 215, np.uint8)
+            colours[:, 3] = np.repeat((255 * np.clip(opacities[order], 0, 1)).astype(np.uint8),
+                                      4)
+            texture = self._soft_texture()
+        corners = np.ascontiguousarray(corners, np.float32)
+        coordinates = np.ascontiguousarray(coordinates, np.float32)
+        colours = np.ascontiguousarray(colours, np.uint8)
         gl.glEnable(BLEND)
         gl.glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
         gl.glDepthMask(0)
         gl.glEnable(TEXTURE_2D)
-        gl.glBindTexture(TEXTURE_2D, self.textures["puff"][0])
+        gl.glBindTexture(TEXTURE_2D, texture)
         gl.glEnableClientState(COLOR_ARRAY)
         gl.glEnableClientState(COORD_ARRAY)
         gl.glVertexPointer(3, FLOAT, 0, corners.ctypes.data)
@@ -576,6 +681,29 @@ class Renderer:
         gl.glDisableClientState(COLOR_ARRAY)
         gl.glDisable(TEXTURE_2D)
         gl.glDepthMask(1)
+
+    def _smoke_texture(self):
+        """Four billowing puffs side by side, two by two: soft, uneven blobs of smoke."""
+        if "smoke" not in self.textures:
+            size, random = 64, np.random.default_rng(7)
+            across = (np.arange(size) + 0.5) / size * 2 - 1
+            falloff = np.clip(1 - across[None, :] ** 2 - across[:, None] ** 2, 0, 1) ** 2
+            image = np.zeros((2 * size, 2 * size, 4), np.uint8)
+            for cell in range(4):
+                lumps = np.zeros((size, size))
+                for count, weight in ((4, 0.5), (8, 0.3), (16, 0.2)):
+                    grid = Image.fromarray(random.random((count + 1, count + 1)).astype(np.float32),
+                                           "F")
+                    lumps += weight * np.asarray(grid.resize((size, size),
+                                                             Image.Resampling.BICUBIC))
+                lumps = np.clip(lumps, 0, 1)
+                row, column = divmod(cell, 2)
+                part = image[row * size:(row + 1) * size, column * size:(column + 1) * size]
+                part[..., :3] = (255 * (0.84 + 0.16 * lumps))[..., None].astype(np.uint8)
+                part[..., 3] = (255 * np.clip(falloff * (0.35 + 0.9 * lumps), 0, 1)).astype(
+                    np.uint8)
+            self.texture("smoke", Image.fromarray(image, "RGBA"))
+        return self.textures["smoke"][0]
 
     def _labels(self, labels, matrix, width, height, credit, overlay):
         """Everything drawn flat on top: the picture laid over the view, the credit for the

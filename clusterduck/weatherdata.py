@@ -12,6 +12,7 @@ import csv
 import datetime as dt
 import hashlib
 import html
+import http.client
 import json
 import math
 import os
@@ -52,6 +53,7 @@ ENSEMBLES = {"ecmwf": ("ecmwf_ifs025_ensemble", "ECMWF ensemble"),
 # global model's archive goes back to March 2022, but before this it holds only ground values.
 PAST_FROM = {"ukmo": dt.datetime(2024, 8, 12, 6), "gfs": dt.datetime(2021, 3, 23)}
 PAST_START = min(PAST_FROM.values())  # the oldest past forecast there is
+FORECAST_REACH = 16 * 24  # hours ahead the furthest-reaching forecast (GFS) covers
 
 PRESSURE_LEVELS = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400,
                    375, 350, 325, 300, 275, 250, 225, 200, 175, 150, 125, 100, 70, 50, 40, 30,
@@ -383,26 +385,59 @@ def _fetch_with_curl(url, host):
 
 
 def fetch(url):
-    """The text at a web address."""
+    """The text at a web address. A download cut off part-way, as on a weak signal at a field,
+    is tried again twice before giving up."""
     host = urllib.parse.urlsplit(url).netloc
     if not _is_web(url):
         raise WeatherError(f"'{url}' is not a web address")
-    try:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            return response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
+    for attempt in (1, 2, 3):
         try:
-            reason = json.loads(exc.read().decode("utf-8"))["reason"]
-        except (ValueError, KeyError, TypeError, OSError):
-            reason = exc.reason
-        if exc.code == 429:
-            reason = "too many requests; wait a few minutes and try again"
-        raise WeatherError(f"{host} refused the request: {reason}") from None
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        reason = getattr(exc, "reason", exc)
-        if isinstance(reason, ssl.SSLCertVerificationError):
-            return _fetch_with_curl(url, host)
-        raise WeatherError(f"could not reach {host}: {reason}") from None
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            raise WeatherError(f"{host} refused the request: {refusal(exc)}") from None
+        except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                return _fetch_with_curl(url, host)
+            if not isinstance(exc, http.client.IncompleteRead) and not isinstance(
+                    reason, (ConnectionResetError, ConnectionAbortedError)):
+                if isinstance(exc, http.client.HTTPException):
+                    raise WeatherError(f"{host} sent a reply that could not be read: "
+                                       f"{type(exc).__name__}") from None
+                raise WeatherError(f"could not reach {host}: {reason}") from None
+            if attempt == 3:
+                raise WeatherError(f"the download from {host} was cut off part-way three times: "
+                                   "the connection may be weak, so try again where the signal "
+                                   "is better") from None
+            time.sleep(2 * attempt)
+
+
+def refusal(exc):
+    """In plain words, why a service refused a request: its own explanation where it sent one."""
+    if exc.code == 429:
+        return "too many requests; wait a few minutes and try again"
+    try:
+        body = exc.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError, AttributeError):
+        body = ""
+    try:
+        reason = str(json.loads(body)["reason"])
+    except (ValueError, KeyError, TypeError):
+        # a page of text or HTML: its first line that says something
+        lines = [line.strip() for line in html.unescape(re.sub(r"<[^<>]*>", "\n", body)).splitlines()]
+        said = [line for line in lines if len(line) > 3 and not line.lower().startswith(
+            ("<!doctype", "html", "error", str(exc.code)))]
+        reason = said[0][:160] if said else ""
+    if "out of allowed range" in reason:
+        return "that time is beyond what the service offers (forecasts reach about 16 days ahead)"
+    if not reason or reason == exc.reason:
+        reason = f"{exc.reason or 'error'} (code {exc.code})"
+        if exc.code >= 500:
+            reason += "; the service may be busy, so try again later"
+    elif exc.reason and exc.reason not in reason:
+        reason = f"{reason} ({exc.reason})"
+    return reason
 
 
 def _answer(url, get):
@@ -464,6 +499,9 @@ def forecast_choices(model, when, now):
     lead = (when - now).total_seconds() / 3600
     if lead < -48:
         raise WeatherError("that time has passed: use the 'past' weather source")
+    if lead > FORECAST_REACH:
+        raise WeatherError(f"forecasts reach about {FORECAST_REACH // 24} days ahead; "
+                           f"{when:%Y-%m-%d} is {lead / 24:.0f} days away")
     if model != "auto":
         return (model,)
     if lead <= 48:
@@ -478,7 +516,9 @@ def past_choices(model, when, now):
     its archive has weather over height, NOAA GFS before that or if it has nothing."""
     if model not in ("auto", "ukmo", "gfs"):
         raise WeatherError("past weather comes from the ukmo or gfs model")
-    if not PAST_START <= when <= now:
+    if when > now:
+        raise WeatherError("that time is still to come: use a forecast")
+    if when < PAST_START:
         raise WeatherError(f"past forecasts run from {PAST_START:%Y-%m-%d} to today; for "
                            "older launches use a balloon sounding")
     if model == "auto":
@@ -557,7 +597,11 @@ def download(request, warnings, get=fetch, now=None):
             text = get(request.file)
         else:
             station = request.station or nearest_station(*_site(request))
-            text = get(sounding_url(station, _when(request)))
+            try:
+                text = get(sounding_url(station, _when(request)))
+            except WeatherError as exc:
+                raise WeatherError(f"{exc}. Try another station, the other balloon time (00 or "
+                                   "12 UTC), or a past forecast instead") from None
         profile, heading = parse_sounding(text)
         return Advanced((profile,), heading, stamp if downloads(request) else ""), None
 
@@ -642,9 +686,19 @@ def load(path):
             raise ValueError("it was saved by another version of ClusterDuck")
         profiles = tuple(Profile(m["altitude"], m["temperature"], m["pressure"], m["east"],
                                  m["north"], m.get("label", "")) for m in data["members"])
+        for key in ("elevation", "data_top"):
+            value = data.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or not math.isfinite(value)):
+                raise ValueError(f"its {key} is not a number")
         weather = Advanced(profiles, data["source"], data.get("fetched", ""), data.get("data_top"))
         return weather, data.get("elevation"), Request(**data["request"])
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except KeyError as exc:
+        raise WeatherError(f"{path} is damaged or is not ClusterDuck saved weather: it has no "
+                           f"'{exc.args[0]}'") from None
+    except json.JSONDecodeError:
+        raise WeatherError(f"{path} is damaged or is not ClusterDuck saved weather") from None
+    except (OSError, ValueError, TypeError) as exc:
         raise WeatherError(f"{path} could not be read as saved weather: {exc}") from None
 
 

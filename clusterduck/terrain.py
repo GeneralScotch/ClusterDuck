@@ -4,8 +4,8 @@ ClusterDuck where that covers the flight. Where the club picture was taken from 
 in Esri's Wayback archive (today's had cloud over the field), the rest comes from that release
 too. Fetched when an animation is made and saved beside the report.
 
-The animation's landscape is only to look at: its flight lands at the pad's height. A recovery
-search (ohduck.py) does fly down to the real ground, with the heights from fetch_heights().
+The animation flies its run again down onto this landscape, so it lands at the ground's real
+height. A recovery search (ohduck.py) does the same, with the heights from fetch_heights().
 """
 
 from __future__ import annotations
@@ -101,6 +101,24 @@ class Terrain:
                            stored["wide"] if "wide" in stored.files else None, pictures[2])
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as exc:
             raise ValueError(f"the map could not be read: {exc}") from exc
+
+
+def placeholder_site(site):
+    """Whether a site is OpenRocket's default launch site, which a design holds when none was
+    ever set: a point in Florida, not a real choice."""
+    try:
+        return (abs(float(site[0]) - OPENROCKET_DEFAULT_SITE[0]) < 0.01
+                and abs(float(site[1]) - OPENROCKET_DEFAULT_SITE[1]) < 0.01)
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
+def no_map_reason(site):
+    """Why the 3D view shows flat ground for a site, in a sentence."""
+    if placeholder_site(site):
+        return ("No map: the launch site is OpenRocket's default in Florida, which the design "
+                "holds when no site was set. Choose a launch site to see the ground.")
+    return "No map: the study has no launch site, so the ground is flat."
 
 
 def real_site(site):
@@ -246,6 +264,39 @@ def fetch_heights(site, half, get=_download):
     pad = ground[cells // 2, cells // 2]
     return Terrain(half, np.asarray(ground - pad, np.float32), None, credit=ELEVATION_CREDIT,
                    pad_height=float(pad))
+
+
+HEIGHTS_FILE = "terrain_heights.npz"
+
+
+def cached_heights(site, half, folder, get=_download, say=None):
+    """fetch_heights(), kept in folder so that flying the same site again does not download it
+    again. A kept file for another site, reach or version is ignored and replaced. A folder that
+    cannot be written to only means no cache."""
+    say = say or (lambda text: None)
+    path = os.path.join(folder, HEIGHTS_FILE) if folder else None
+    key = f"{FORMAT}:{float(site[0]):.5f}:{float(site[1]):.5f}:{float(half):.0f}"
+    if path and os.path.exists(path):
+        try:
+            with np.load(path, allow_pickle=False) as stored:
+                if str(stored["key"]) == key:
+                    return Terrain(float(stored["half"]), stored["heights"], None,
+                                   credit=ELEVATION_CREDIT, pad_height=float(stored["pad"]))
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass  # unreadable: downloaded again
+    say("Downloading the terrain heights")
+    land = fetch_heights(site, half, get)
+    if path:
+        part = path + ".part"
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(part, "wb") as handle:
+                np.savez_compressed(handle, key=key, half=land.half, heights=land.heights,
+                                    pad=land.pad_height)
+            os.replace(part, path)
+        except OSError:
+            pass
+    return land
 
 
 def fetch(site, half, get=_download, say=None):

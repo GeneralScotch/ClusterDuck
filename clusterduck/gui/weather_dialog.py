@@ -42,7 +42,7 @@ FILE_TYPES = {"custom": ("CSV files", "*.csv"), "saved": ("Saved weather", "*.js
 ONLINE_NOTE = ("This is downloaded when the simulation runs; the site and time asked for are sent "
                "to the weather service.")
 REFERENCES = {"": "automatic", "msl": "above sea level", "agl": "above the ground"}
-SITE_HELP = ("The launch site is chosen under Essentials on the Simulate tab, for every weather "
+SITE_HELP = ("The launch site is chosen under Essentials on the Settings page, for every weather "
              "model. The forecast is fetched for it.")
 NEAREST = "Nearest to the launch site"
 LEVEL_HEADINGS = ("Altitude (m)", "Speed (m/s)", "From (deg)", "Turbulence (m/s)")
@@ -257,7 +257,7 @@ class WeatherDialog(tk.Toplevel):
         self.date.trace_add("write", lambda *a: self.date_changed())
         self.hour.trace_add("write", lambda *a: self.hour_changed())
 
-        self.site = ttk.Label(frame)  # set on the Simulate tab, for every model
+        self.site = ttk.Label(frame)  # set on the Settings page, for every model
         attach(SITE_HELP, self.site)
         row("site", 4, "Launch site", self.site, "site")
 
@@ -477,7 +477,7 @@ class WeatherDialog(tk.Toplevel):
             self.problem_line.configure(text="")
 
     def plain_text(self, model):
-        wind = "Set its speed and direction in the Wind boxes on the Simulate tab."
+        wind = "Set its speed and direction in the Wind boxes on the Settings page."
         if model == "basic":
             return f"One wind at every height. {wind} There is nothing to set here."
         if not self.loaded:
@@ -488,7 +488,7 @@ class WeatherDialog(tk.Toplevel):
         count = len(self.conditions.get("wind_levels", ()))
         if str(self.tab.values().get("wind", "")).strip():
             return (f"This design saves {count} wind levels, but a mean speed is typed on the "
-                    "Simulate tab, so Auto flies basic weather.")
+                    "Settings page, so Auto flies basic weather.")
         return f"This design saves a multi-level wind, so Auto flies its {count} wind levels."
 
     def update_levels(self, form, found):
@@ -598,19 +598,19 @@ class WeatherDialog(tk.Toplevel):
         self.say("launch_date", hint, jobs.date_warning(form), error)
 
     def update_site(self):
-        """Show the launch site set on the Simulate tab, which the weather is fetched for."""
+        """Show the launch site set on the Settings page, which the weather is fetched for."""
         form = self.tab.values()
         latitude, longitude = form["lat"].strip(), form["lon"].strip()
         words, warning = jobs.site_summary(form, self.conditions, self.loaded)
         club = jobs.club_site(latitude, longitude)
         self.site.configure(text=club or ("none" if warning else words))
         if warning:
-            self.say("site", warning=f"{words} It is on the Simulate tab, under Essentials.")
+            self.say("site", warning=f"{words} It is on the Settings page, under Essentials.")
         elif club:
             self.say("site", f"{words}. The point may be a postcode or village near the field, "
-                             "not the field itself. Change the site on the Simulate tab.")
+                             "not the field itself. Change the site on the Settings page.")
         else:
-            self.say("site", "Change the site on the Simulate tab, under Essentials.")
+            self.say("site", "Change the site on the Settings page, under Essentials.")
 
     def update_station(self, form, from_file):
         box = self.rows["station"][1]

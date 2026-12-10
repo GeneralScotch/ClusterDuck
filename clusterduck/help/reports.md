@@ -1,17 +1,16 @@
-# Reports and charts
+# Results and charts
 
-Every run saves a report in its own folder under `results`. The **Reports** tab lists every report found there. **Open report file…** and **Add folder…** bring in reports kept elsewhere.
+Every run saves a report in its own folder under `results`. **Results** lists every report found there, under the name of the design it is of, newest first. Type in **Find** to show only the reports whose name or design holds those letters. **Open file…** and **Add folder…** bring in reports kept elsewhere.
 
 A report folder holds `report.html` (the same report for your web browser), every chart as a PNG, and `runs.csv` with the inputs and results of each run. Run 0 is the nominal flight, without any scatter.
 
-## The tab
+## The pages of a report
 
-- **Results:** the headline numbers and tables.
+- **Results:** a line saying how many things to check (click it for the list), the headline numbers as cards, and the other results below them.
 - **Charts:** step through them with the arrows or the left and right arrow keys.
+- **3D view:** a typical flight of the report replayed in 3D. See [The 3D view](help:animation).
 - **Rocket:** the design, its mass, CG and CP, and the motors.
 - The report's worst runs and per-run data, and a way to open the whole report in your browser.
-
-The [View tab](help:animation) replays a typical flight of the report open here in 3D.
 
 ## The charts
 
@@ -39,6 +38,8 @@ The **Chart display** menu above a chart thins a chart out:
 It changes the charts only. The median is always taken over every run, and the headline figures and tables do not change. Switches under the menu also turn the bands, each line and each highlight on and off. Two highlights show speed: amber while the rocket is transonic (Mach 0.8 to 1.5) and red while it is supersonic.
 
 ## Reading the results
+
+Press **Full screen** on a chart, or double-click it, to see the whole chart on the screen. **Esc** leaves.
 
 **Failed flights** are runs that did not reach a normal apogee, or tumbled on the way up (past 60 degrees of angle of attack while still faster than 20 m/s).
 

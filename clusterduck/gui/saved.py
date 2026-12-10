@@ -11,6 +11,7 @@ import json
 import os
 import re
 import zipfile
+import zlib
 
 from . import jobs
 
@@ -171,7 +172,8 @@ def _read_inside(path):
             document = json.loads(bundle.read(_INSIDE).decode("utf-8"))
     except KeyError:
         raise ValueError(f"{name} is not a ClusterDuck simulation file") from None
-    except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, UnicodeDecodeError,
+            json.JSONDecodeError):
         raise ValueError(f"{name} is damaged") from None
     return _check(document, "simulation", name)
 
@@ -197,11 +199,15 @@ def open_simulation(path, parent=None):
     if weather is not None and not _plain(weather):
         raise ValueError(f"{name} lists a weather file that cannot be used")
     wanted = [design, *curves] + ([f"weather/{weather}"] if weather else [])
-    with zipfile.ZipFile(path) as bundle:
-        try:
-            contents = {member: bundle.read(member) for member in wanted}
-        except KeyError as exc:
-            raise ValueError(f"{name} is missing {exc.args[0]}") from None
+    contents = {}
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            for member in wanted:
+                contents[member] = bundle.read(member)
+    except KeyError:
+        raise ValueError(f"{name} is incomplete: the file {member} is not in it") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError):
+        raise ValueError(f"{name} is damaged and cannot be opened") from None
     folder = _folder_for(parent, os.path.splitext(name)[0], contents)
     for member, data in contents.items():
         target = os.path.join(folder, *member.split("/"))

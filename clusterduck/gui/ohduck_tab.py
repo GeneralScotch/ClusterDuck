@@ -1,4 +1,4 @@
-"""The OhDuck tab: the recovery went wrong, so where is the rocket?
+"""Recover (OhDuck!): the recovery went wrong, so where is the rocket?
 
 A view of a searchday.Search. Mark on the timeline what happened, add anything that was seen, and
 the map shows where each part most likely is. The flights are flown in the background, on a copy
@@ -27,7 +27,7 @@ from ..weatherdata import SITES, parse_time, utc_now
 from . import forecast_age, jobs, prefs, theme
 from .mapview import MapView
 from .ohduck_dialog import ObservationDialog
-from .theme import M, S, XS, px
+from .theme import L, M, S, XS, px
 from .timeline_view import TimelineView
 from .tooltip import attach
 from .widgets import Note, ScrollFrame, Table
@@ -36,7 +36,7 @@ FALLS = (("either", "not known"), ("nose", "falls nose first"), ("tumble", "tumb
 STATES = ((ohduck.PLANNED, "As planned"), (ohduck.FAILED, "Did not happen"),
           (ohduck.MOVED, "Happened at another moment"), (ohduck.DAMAGED, "Opened damaged"),
           (ohduck.UNKNOWN, "Not known"))
-DESIGN_SITE = "As on the Simulate tab"
+DESIGN_SITE = "As in Set up"
 AS_DESCRIBED = "As marked on the timeline"
 CAVEATS = "Not modelled: trees, buildings, water, or wind that differs across the field."
 
@@ -92,7 +92,7 @@ def safe_name(name):
 
 
 def with_site(arguments, text):
-    """The options with the launch site chosen on the tab in place of the Simulate tab's. Raises
+    """The options with the launch site chosen in Recover in place of Set up's. Raises
     ValueError for one that cannot be read."""
     text = text.strip()
     if not text or text == DESIGN_SITE:
@@ -106,9 +106,9 @@ def with_site(arguments, text):
 
 
 def search_arguments(arguments, form, when, pack, now=None):
-    """The options for a search or a search pack: the Simulate tab's, with the launch time given
-    on the OhDuck tab. With the weather on automatic, a time means the weather of that time. The
-    Simulate tab's own tick for a pack is dropped: this tab says which is wanted."""
+    """The options for a search or a search pack: Set up's, with the launch time given in
+    Recover. With the weather on automatic, a time means the weather of that time. Set up's own
+    tick for a pack is dropped: Recover says which is wanted."""
     out = [a for a in arguments if a not in ("--search-pack", "--study-too")]
     if when:
         moment = parse_time(when)
@@ -152,7 +152,6 @@ class OhDuckTab(ttk.Frame):
         self.rowconfigure(3, weight=1)
         self._build_toolbar()
         self._build_busy()
-        self._build_empty()
         self.work = ttk.Frame(self)
         self.work.columnconfigure(0, weight=1)
         self.work.rowconfigure(3, weight=1)
@@ -176,31 +175,29 @@ class OhDuckTab(ttk.Frame):
         self._build_seen(side)
 
     def _build_toolbar(self):
-        bar = ttk.Frame(self)
-        bar.grid(row=0, column=0, sticky="ew")
-        self.use_button = ttk.Button(bar, text="Search for this design", style="Accent.TButton",
+        """One set of controls, laid out in the two cards while no search is open and in a row
+        above the search once one is (see _place_controls).  They are made after the cards and
+        the row so that they show above them."""
+        self.bar = ttk.Frame(self)
+        self.bar.grid(row=0, column=0, sticky="ew")
+        self._build_empty()
+        self.use_button = ttk.Button(self, text="Search for this design", style="Accent.TButton",
                                      command=self.use_design)
-        self.use_button.pack(side="left")
         attach(helptext.SETTINGS["ohduck_design"], self.use_button)
-        self.open_button = ttk.Button(bar, text="Open search pack…", command=self.open_pack)
-        self.open_button.pack(side="left", padx=(px(self, S), 0))
+        self.open_button = ttk.Button(self, text="Open search pack…", command=self.open_pack)
         attach(helptext.SETTINGS["ohduck_open"], self.open_button)
-        label = ttk.Label(bar, text="Site")
-        label.pack(side="left", padx=(px(self, M), px(self, XS)))
-        self.site = ttk.Combobox(bar, width=30,
+        self.site_label = ttk.Label(self, text="Site")
+        self.site = ttk.Combobox(self, width=30,
                                  values=[DESIGN_SITE] + [v[0] for v in SITES.values()])
         self.site.set(DESIGN_SITE)
-        self.site.pack(side="left")
-        attach(helptext.SETTINGS["ohduck_site"], label, self.site)
-        label = ttk.Label(bar, text="Launch (UTC)")
-        label.pack(side="left", padx=(px(self, M), px(self, XS)))
-        self.when = ttk.Entry(bar, width=17)
-        self.when.pack(side="left")
-        attach(helptext.SETTINGS["ohduck_time"], label, self.when)
-        self.prepare_button = ttk.Button(bar, text="Prepare for launch day", command=self.prepare)
-        self.prepare_button.pack(side="left", padx=(px(self, M), 0))
+        attach(helptext.SETTINGS["ohduck_site"], self.site_label, self.site)
+        self.when_label = ttk.Label(self, text="Launch (UTC)")
+        self.when = ttk.Entry(self, width=17)
+        attach(helptext.SETTINGS["ohduck_time"], self.when_label, self.when)
+        self.prepare_button = ttk.Button(self, text="Prepare for launch day", command=self.prepare)
         attach(helptext.SETTINGS["ohduck_prepare"], self.prepare_button)
-        self._build_detail(bar)
+        self._build_detail()
+        self._controls_in_row = None
 
         head = self.head = ttk.Frame(self)
         head.grid(row=1, column=0, sticky="ew", pady=(px(self, S), 0))
@@ -219,10 +216,9 @@ class OhDuckTab(ttk.Frame):
         self.incident_button.grid(row=0, column=3, rowspan=2, padx=(px(self, S), 0))
         attach(helptext.SETTINGS["ohduck_incident"], self.incident_button)
 
-    def _build_detail(self, bar):
+    def _build_detail(self):
         """The slider from fast to detailed, which sets how many runs are flown."""
-        group = ttk.Frame(bar)
-        group.pack(side="right", padx=(px(self, M), 0))
+        group = self.detail_group = ttk.Frame(self)
         fast = ttk.Label(group, text="Fast")
         fast.grid(row=0, column=0, padx=(0, px(self, XS)))
         self.detail_scale = ttk.Scale(group, from_=1, to=len(ohduck.DETAIL), length=px(self, 110),
@@ -253,23 +249,72 @@ class OhDuckTab(ttk.Frame):
         self.busy.grid_remove()
 
     def _build_empty(self):
+        """With no search open: the two things OhDuck! is for, a card each, under the launch
+        site, time and detail that both use."""
         self.empty = ttk.Frame(self)
         inner = ttk.Frame(self.empty)
-        inner.place(relx=0.5, rely=0.42, anchor="center")
+        inner.place(relx=0.5, rely=0.4, anchor="center")
+        inner.columnconfigure((0, 1), weight=1, uniform="card")
+        self.shared = ttk.Frame(inner)
+        self.shared.grid(row=0, column=0, columnspan=2, pady=(0, px(self, M)))
+        self.before_card = self._card(inner, 0, "Before launch: prepare for launch day", (
+            "Makes a search map for every way the recovery could fail, as a pack that opens on "
+            "a phone with no network. Set the site and launch time first."))
+        self.after_card = self._card(inner, 1, "After landing: where did it come down?", (
+            "Say what happened and what you saw, and OhDuck! maps where each part most likely "
+            "is, with the squares to search first."))
         wide = px(self, 640)
-        ttk.Label(inner, text="Where did it come down?", style="Title.TLabel").grid(row=0, column=0)
-        ttk.Label(inner, justify="center", wraplength=wide, text=(
-            "When recovery ducks up, say here what happened and what you saw, and OhDuck! "
-            "maps where each part most likely is, with the squares to search first.\n\n"
-            "Before a launch, press Prepare for launch day: it makes a search map for every way "
-            "the recovery could fail, which works on a phone with no network.")).grid(
-            row=1, column=0, pady=px(self, M))
         ttk.Label(inner, style="Muted.TLabel", justify="center", wraplength=wide, text=(
             "It helps look for a rocket. It does not predict failures or say whether a flight is "
-            "safe.")).grid(row=2, column=0)
+            "safe.")).grid(row=2, column=0, columnspan=2, pady=(px(self, L), 0))
         self.empty_note = ttk.Label(inner, style="Muted.TLabel", justify="center",
                                     wraplength=wide)
-        self.empty_note.grid(row=3, column=0, pady=px(self, M))
+        self.empty_note.grid(row=3, column=0, columnspan=2, pady=px(self, S))
+
+    def _card(self, master, column, title, text):
+        """A card with a heading, a few lines on what it is for, and room for its buttons."""
+        card = tk.Frame(master, highlightthickness=1, borderwidth=0)
+        theme.paint(card, background="surface", highlightbackground="border",
+                    highlightcolor="border")
+        card.grid(row=1, column=column, sticky="nsew", padx=px(self, S))
+        ttk.Label(card, text=title, style="Head.Card.TLabel").pack(
+            anchor="w", padx=px(self, M), pady=(px(self, M), px(self, XS)))
+        ttk.Label(card, text=text, style="Body.Card.TLabel", justify="left",
+                  wraplength=px(self, 320)).pack(anchor="w", padx=px(self, M))
+        card.buttons = tk.Frame(card)
+        theme.paint(card.buttons, background="surface")
+        card.buttons.pack(anchor="w", padx=px(self, M), pady=px(self, M))
+        return card
+
+    def _place_controls(self, in_row):
+        """Put the controls in the row above an open search, or in the cards."""
+        if self._controls_in_row == in_row:
+            return
+        self._controls_in_row = in_row
+        moving = (self.use_button, self.open_button, self.site_label, self.site,
+                  self.when_label, self.when, self.prepare_button, self.detail_group)
+        for widget in moving:
+            widget.pack_forget()
+        gap = {name: px(self, size) for name, size in (("XS", XS), ("S", S), ("M", M), ("L", L))}
+        if in_row:
+            self.bar.grid()
+            for widget, padx in ((self.use_button, (0, 0)), (self.open_button, (gap["S"], 0)),
+                                 (self.site_label, (gap["M"], gap["XS"])), (self.site, (0, 0)),
+                                 (self.when_label, (gap["M"], gap["XS"])), (self.when, (0, 0)),
+                                 (self.prepare_button, (gap["M"], 0))):
+                widget.pack(in_=self.bar, side="left", padx=padx)
+            self.detail_group.pack(in_=self.bar, side="right", padx=(gap["M"], 0))
+        else:
+            self.bar.grid_remove()
+            for widget, padx in ((self.site_label, (0, gap["XS"])), (self.site, (0, 0)),
+                                 (self.when_label, (gap["M"], gap["XS"])), (self.when, (0, 0))):
+                widget.pack(in_=self.shared, side="left", padx=padx)
+            self.detail_group.pack(in_=self.shared, side="left", padx=(gap["L"], 0))
+            self.prepare_button.pack(in_=self.before_card.buttons, side="left")
+            self.use_button.pack(in_=self.after_card.buttons, side="left")
+            self.open_button.pack(in_=self.after_card.buttons, side="left", padx=(gap["S"], 0))
+        for widget in moving:
+            widget.lift()
 
     def _build_marks(self):
         row = ttk.Frame(self.work)
@@ -314,6 +359,7 @@ class OhDuckTab(ttk.Frame):
         parent.columnconfigure(0, weight=1)
         self.map = MapView(parent, self.pick_point)
         self.map.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, S)))
+        self.map.add_expand("Search map")
         row = ttk.Frame(parent)
         row.grid(row=1, column=0, sticky="ew")
         self.squares_var = tk.BooleanVar(value=True)
@@ -438,6 +484,7 @@ class OhDuckTab(ttk.Frame):
     def _show_state(self):
         """The message or the search, and which buttons work."""
         loaded = self.search is not None and self.search.timeline is not None
+        self._place_controls(loaded)
         if loaded:
             self.empty.grid_remove()
             self.work.grid(row=3, column=0, sticky="nsew")
@@ -458,7 +505,7 @@ class OhDuckTab(ttk.Frame):
     # --- how much detail -------------------------------------------------------------
 
     def _stages(self):
-        """The stages of the design searched for, or else of the one on the Design tab."""
+        """The stages of the design searched for, or else of the one open in Set up."""
         if self.search is not None:
             return self.search.vehicle.n_stages
         design = self.app.design
@@ -505,7 +552,7 @@ class OhDuckTab(ttk.Frame):
         design = self.app.design
         if self.search is None:
             self.empty_note.configure(
-                text="Import a design on the Design tab first, or open a search pack."
+                text="Open a design in Set up first, or open a search pack."
                 if design is None or design.vehicle is None else
                 f"Press Search for this design to search for {design.vehicle.rocket.name}.")
 
@@ -690,12 +737,12 @@ class OhDuckTab(ttk.Frame):
     # --- getting a search ---------------------------------------------------------
 
     def _run_options(self, folder, pack=False):
-        """The arguments for the design on the Design tab, or None (the reason has been told)."""
+        """The arguments for the design open in Set up, or None (the reason has been told)."""
         design = self.app.design
         design.reload_if_changed()
         if design.vehicle is None:
-            messagebox.showinfo("No design", "Import a design that loads without errors on the "
-                                             "Design tab first.", parent=self)
+            messagebox.showinfo("No design", "Open a design that loads without errors in Set up "
+                                             "first.", parent=self)
             self.app.show_design()
             return None
         form = self.app.form()
@@ -890,6 +937,8 @@ class OhDuckTab(ttk.Frame):
                 outcome, value = task.result.get()
                 self.task = None
                 self._idle()
+                if outcome != "cancelled" and time.monotonic() - task.started > 20:
+                    self.app.alert_done()  # a long search: say so if the window is behind
                 if outcome == "done":
                     task.done(value)
                 elif outcome == "error":
@@ -1343,7 +1392,7 @@ class OhDuckTab(ttk.Frame):
     # --- the search pack -------------------------------------------------------------
 
     def prepare(self):
-        """Make the search pack for the design on the Design tab (the command line's work, in
+        """Make the search pack for the design open in Set up (the command line's work, in
         its own process)."""
         design = self.app.design
         stem = pathlib.Path(design.path).stem if design.path else "rocket"
@@ -1353,8 +1402,8 @@ class OhDuckTab(ttk.Frame):
             return
         arguments, _ = found
         if not self.when.get().strip() and not messagebox.askyesno(
-                "No launch time", "No launch time is set, so the pack uses the Simulate tab's "
-                "weather. For the forecast of the day, type the launch time first.\n\nMake it "
+                "No launch time", "No launch time is set, so the pack uses the weather set in "
+                "Set up. For the forecast of the day, type the launch time first.\n\nMake it "
                 "anyway?", parent=self):
             return
         pack = os.path.join(folder, "search_pack")
@@ -1408,6 +1457,7 @@ class OhDuckTab(ttk.Frame):
         self._idle()
         if job.cancelled:
             return
+        self.app.alert_done()
         if code:
             error = next((t for t in reversed(self._lines) if "error" in t.lower()),
                          self._lines[-1] if self._lines else f"it stopped with code {code}")

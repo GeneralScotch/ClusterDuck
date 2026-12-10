@@ -281,7 +281,8 @@ class Reports(unittest.TestCase):
         app.withdraw()
         try:
             self.assertTrue(app.reports.open_report(self.path))
-            self.assertEqual(len(app.reports.headline.rows), 17)
+            # the five shown as cards are left out of the list under them
+            self.assertEqual(len(app.reports.headline.rows), 12)
             self.assertEqual(len(app.reports.cards.cards), 5)
             app.reports.pages.select(1)
             before = app.reports.chart_box.current()
@@ -310,7 +311,7 @@ class Reports(unittest.TestCase):
             app.reports.show_chart(names.index("flight_boost"))  # the choice is remembered
             self.assertEqual(app.reports.picture.original.tobytes(), median)
             self.assertEqual(choose(0), usual)
-            app.reports.pages.select(4)  # all runs
+            app.reports.pages.select(app.reports.runs)
             app.update()
             self.assertEqual(len(app.reports.runs.rows), 7)
         finally:
@@ -781,7 +782,7 @@ class AnimationScreen(unittest.TestCase):
         self.assertTrue(app.bind_all("<Control-Key-4>"))
         app.show_animation()
         self.pump()
-        self.assertEqual(app.tabs.index("current"), 3)
+        self.assertTrue(app.on_view())  # the 3D view page of the report in Results
         self.assertEqual(app.help_topic(), "animation")
         self.assertEqual(tab.heading.cget("text"), "No report open")
         self.assertTrue(app.reports.open_report(self.path))
@@ -828,11 +829,13 @@ class AnimationScreen(unittest.TestCase):
         self.assertTrue(tab.playing)
         tab.toggle()
         self.assertFalse(tab.playing)
+        tab.restart()
+        self.assertEqual(tab.time, tab.scene.playback.start)
+        # from the start, so that however far playing got, the event is not the one marked
+        self.pump()
         tab.events.tree.selection_set("3")
         self.pump()
         self.assertAlmostEqual(tab.time, tab.scene.animation.events[3]["t"])
-        tab.restart()
-        self.assertEqual(tab.time, tab.scene.playback.start)
 
         tab.graphics_menu.invoke("Information bar")
         tab.graphics_menu.invoke("Name labels")
@@ -851,9 +854,15 @@ class AnimationScreen(unittest.TestCase):
         app.toggle_dark()
 
         tab.play()
-        app.show_reports()
+        app.reports.pages.select(0)  # another page of the report
         self.pump()
         self.assertFalse(tab.playing)  # not left running out of sight
+        app.show_animation()
+        self.pump()
+        tab.play()
+        app.show_setup()  # another space
+        self.pump()
+        self.assertFalse(tab.playing)
         app.show_animation()
         self.pump()
         self.assertIsNotNone(tab.view)
@@ -1047,7 +1056,7 @@ class HelpPages(unittest.TestCase):
 
         keys = [f.key for f in jobs.FIELDS] + list(jobs.WEATHER_KEYS) + [
             "breakdown", "sweep", "sweep_levels", "fail_motor", "no_saved_calibration",
-            "descent", "weather_refresh"]
+            "descent", "weather_refresh", "terrain"]
         for key in keys:
             self.assertTrue(helptext.SETTINGS.get(key, "").strip(), f"no help for {key}")
         listing = helptext.page("simulate")

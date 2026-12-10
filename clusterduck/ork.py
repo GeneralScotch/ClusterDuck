@@ -669,6 +669,20 @@ def _body_radii(bodies, warnings):
     return radii
 
 
+def config_title(rocket_element, config_id, name):
+    """A motor configuration's name, or for one with no name the motors it puts in the mounts
+    ("H128W, I284W"), as OpenRocket shows it, instead of its long id."""
+    name = (name or "").strip()
+    if name or not config_id:
+        return name
+    motors = []
+    for motor in rocket_element.iter("motor"):
+        designation = _text(motor, "designation")
+        if motor.get("configid") == config_id and designation and designation not in motors:
+            motors.append(designation)
+    return ", ".join(motors) if motors else "no motors"
+
+
 def _choose_config(configs, used_ids, wanted):
     if wanted:
         for index, (cid, name, _) in enumerate(configs, start=1):
@@ -880,10 +894,12 @@ def load_rocket(path, config=None, fill_motor=None):
     if element is None:
         raise OrkError("the file has no <rocket> element")
     rocket = Rocket(name=_name(element))
-    rocket.configs = [(c.get("configid"), _text(c, "name"), c.get("default") == "true")
+    rocket.configs = [(c.get("configid"), config_title(element, c.get("configid"), _text(c, "name")),
+                       c.get("default") == "true")
                       for c in element.findall("motorconfiguration")]
     used = {m.get("configid") for m in element.iter("motor") if m.get("configid")}
     rocket.config_id, rocket.config_name = _choose_config(rocket.configs, used, config)
+    rocket.config_name = rocket.config_name or config_title(element, rocket.config_id, "")
     if fill_motor:
         rocket.config_name = f"{fill_motor} in every motor mount"
 

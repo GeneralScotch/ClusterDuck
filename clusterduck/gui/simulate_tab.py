@@ -1,4 +1,6 @@
-"""Tab 2: set up the Monte Carlo study, run it and follow its progress."""
+"""The settings of the Monte Carlo study, on the Settings page of the Set up space, and running
+it: the "This run" panel beside the page says what it will do, and the strip at the top of the
+window shows how it is going."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from .. import hardware, helptext, parallel
 from ..files import free_folder
 from ..weatherdata import SITES
 from . import forecast_age, jobs, prefs, saved
+from .run_panel import RunPanel, remember_time, timing_key
 from .tooltip import attach
 from .weather_dialog import WeatherDialog
 from .widgets import Note, ScrollFrame, Section, px
@@ -25,10 +28,14 @@ TYPED_SITE = "Typed under Launch"
 
 
 class SimulateTab(ttk.Frame):
-    def __init__(self, master, app):
-        super().__init__(master, padding=10)
+    def __init__(self, master, app, panel):
+        """master is the notebook of the Set up space, which shows this as its Settings page and
+        the log as a page of its own; panel is where the "This run" panel goes."""
+        super().__init__(master, padding=(px(app, 8), px(app, 8), 0, 0))
         self.app = app
+        self.book = master
         self.job = None
+        self._facts = None   # (timing key, runs, workers) of the run going on
         self._design = None
         self.defaults = jobs.default_form()
         self.vars = {}
@@ -85,36 +92,13 @@ class SimulateTab(ttk.Frame):
                 self._keys[entry.group].append(entry.key)
         self._extras(groups)
 
-        # the run bar, always in view
-        ttk.Separator(self).grid(row=1, column=0, sticky="ew", pady=(4, 8))
-        out = ttk.Frame(self)
-        out.grid(row=2, column=0, sticky="ew")
-        out.columnconfigure(1, weight=1)
-        ttk.Label(out, text="Save the report in").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.out = tk.StringVar()
-        ttk.Entry(out, textvariable=self.out).grid(row=0, column=1, sticky="ew")
-        ttk.Button(out, text="Browse…", command=self.browse_out).grid(row=0, column=2, padx=(8, 0))
-
-        actions = ttk.Frame(self)
-        actions.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        self.run_button = ttk.Button(actions, text="Run simulation", style="Accent.TButton",
-                                     command=self.run)
-        self.run_button.pack(side="left")
-        self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel,
-                                        state="disabled")
-        self.cancel_button.pack(side="left", padx=6)
-        ttk.Button(actions, text="Reset settings", command=self.reset).pack(side="right")
-        ttk.Button(actions, text="Help", command=lambda: self.app.show_help("simulate")).pack(
-            side="right", padx=(0, 6))
-        self.log_button = ttk.Button(actions, command=lambda: self.show_log(not self.log_shown))
-        self.log_button.pack(side="right", padx=(0, 6))
-        self.progress = ttk.Progressbar(actions, length=px(self, 200))
-        self.status = ttk.Label(actions, text="Import a design first", style="Muted.TLabel")
-        self.status.pack(side="left", padx=6)
-        self.timing = ttk.Label(actions, style="Muted.TLabel")
-        self.timing.pack(side="left")
-
-        self.log = Note(self, height=8, monospace=True)
+        # beside the page: what the run will do, its folder and how it is going; the strip at
+        # the top of the window has the Run button and the progress bar
+        self.panel = RunPanel(panel, self)  # makes .out, .status, .timing and .log_button
+        self.panel.pack(fill="both", expand=True)
+        self.progress = app.header.progress
+        self.log = Note(self.book, height=8, monospace=True)
+        self.book.add(self.log, text="Log")
         self.show_log(False)
         for key in ("weather", "wind", "lat", "lon") + jobs.WEATHER_KEYS:
             self.vars[key].trace_add("write", lambda *a: self.update_weather())
@@ -122,20 +106,29 @@ class SimulateTab(ttk.Frame):
             self.vars[key].trace_add("write", lambda *a: self.update_site())
         for variable in self.vars.values():
             variable.trace_add("write", lambda *a: self.update_badges())
+            variable.trace_add("write", lambda *a: self.panel.update_later())
         self.update_hints()
         self.update_weather()
         self.update_site()
         self.update_badges()
+        self.panel.update_later()
         for key in ("no_saved_calibration", *jobs.OVERRIDES):
             self.vars[key].trace_add("write", lambda *a: self.app.state_changed())
 
     def show_log(self, shown):
+        """The log is a page of its own beside the settings, there only when asked for."""
         self.log_shown = shown
         if shown:
-            self.log.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+            self.book.add(self.log)  # brings back a hidden page
+            self.book.select(self.log)
         else:
-            self.log.grid_remove()
+            self.book.hide(self.log)
         self.log_button.configure(text="Hide log" if shown else "Show log")
+
+    def say(self, text):
+        """The run's status, in the panel and on the strip at the top of the window."""
+        self.status.configure(text=text)
+        self.app.header.status.configure(text=text)
 
     def update_badges(self):
         """Say on each folded heading how many of its settings differ from the usual ones."""
@@ -251,7 +244,9 @@ class SimulateTab(ttk.Frame):
                     row=frame.grid_size()[1], column=0, columnspan=3)
         self._check(frame, "search_pack", "Make a search pack too, for OhDuck",
                     row=frame.grid_size()[1], column=0, columnspan=3)
-        self._keys["Recovery"] += ["descent", "search_pack"]
+        self._check(frame, "terrain", "Land on the real terrain round the launch site",
+                    row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Recovery"] += ["descent", "search_pack", "terrain"]
 
     def _show_failures(self, names):
         if names == self._motor_names and self.failure_box.winfo_children():
@@ -332,10 +327,11 @@ class SimulateTab(ttk.Frame):
             self._design = design.path
             self.suggest_folder()
         if self.job is None:
-            self.status.configure(text="Ready to run" if vehicle else "Import a design first")
+            self.say("Ready to run" if vehicle else "Import a design first")
         self.update_hints()
         self.update_weather()
         self.update_site()
+        self.panel.update_later()
 
     def conditions(self):
         """The launch conditions saved in the loaded design."""
@@ -370,6 +366,7 @@ class SimulateTab(ttk.Frame):
             self.vars["lat"].set("")
             self.vars["lon"].set("")
         else:  # typed: open the boxes to type in
+            self.book.select(self)
             self.sections["Launch"].set_open(True)
             self.page.see(self.boxes["lon"])
             self.boxes["lat"].focus_set()
@@ -449,6 +446,7 @@ class SimulateTab(ttk.Frame):
             arguments = jobs.run_arguments(design.path, design.motor_paths, self.app.form(), folder)
             args = jobs.parse_options(arguments)
         except ValueError as exc:
+            self.app.show_simulation()  # the run may have been started from another space
             for section in self.sections.values():  # the mistake may be folded away
                 if section.badge:
                     section.set_open(True)
@@ -458,6 +456,13 @@ class SimulateTab(ttk.Frame):
                 "Replace the report?", f"{folder}\nalready holds a report. Replace it?",
                 parent=self, default="no"):
             return
+        if not (args.search_pack and not args.study_too):
+            heavy = hardware.memory_warning(args.runs, not args.no_descent
+                                            and bool(design.vehicle.rocket.recovery),
+                                            hardware.detect())
+            if heavy and not messagebox.askyesno("Not much memory free", f"{heavy}\n\nRun anyway?",
+                                                 parent=self, default="no"):
+                return
         fresh = forecast_age.ask(self, args, design.vehicle.rocket)
         if fresh is None:
             return
@@ -469,11 +474,11 @@ class SimulateTab(ttk.Frame):
         except OSError as exc:
             messagebox.showerror("Could not start", str(exc), parent=self)
             return
-        self.run_button.configure(state="disabled")
-        self.cancel_button.configure(state="normal")
-        self.status.configure(text="Starting…")
+        form = self.app.form()
+        self._facts = (timing_key(design.path, form), args.runs,
+                       hardware.workers_for(form.get("speed", hardware.DEFAULT), hardware.detect()))
+        self.say("Starting…")
         self._started = time.monotonic()
-        self.progress.pack(side="left", padx=6, before=self.status)  # shown only while running
         self._busy()
         self.app.state_changed()
         self._poll()
@@ -498,20 +503,23 @@ class SimulateTab(ttk.Frame):
             done, total = found
             self._counted(done, total)
             left = jobs.time_left(done, total, time.monotonic() - self._started)
-            self.status.configure(text=f"{text}, {left}" if left else text)
+            self.say(f"{text}, {left}" if left else text)
         elif text.startswith("Downloading weather"):
             self._busy()
-            self.status.configure(text="Downloading weather…")
+            self.say("Downloading weather…")
+        elif text == "Downloading the terrain heights":
+            self._busy()
+            self.say("Downloading the terrain…")
         elif text.startswith("Extra study:"):
             self._busy()
-            self.status.configure(text=text)
+            self.say(text)
         elif text.startswith("Drawing charts"):
             self._busy()
-            self.status.configure(text="Drawing charts…")
+            self.say("Drawing charts…")
         elif text.startswith(("Case ", "The wind fallback", "Map:", "Writing the maps",
                               "Downloading the terrain")):
             self._busy()
-            self.status.configure(text=f"Search pack: {text}")
+            self.say(f"Search pack: {text}")
 
     def _poll(self):
         if self.job is None:
@@ -519,7 +527,7 @@ class SimulateTab(ttk.Frame):
         lines, code = self.job.poll()
         for line in lines:
             if line.strip():
-                self.log.add(line)
+                self.log.add(jobs.friendly(line))
                 self.follow(line)
         if code is None:
             self.timing.configure(text=f"({time.monotonic() - self._started:.0f} s so far)")
@@ -531,19 +539,23 @@ class SimulateTab(ttk.Frame):
         job, self.job = self.job, None
         self.progress.stop()
         self._spinning = False
-        self.progress.pack_forget()
+        took = time.monotonic() - self._started
         self.timing.configure(text="")
-        self.run_button.configure(state="normal")
-        self.cancel_button.configure(state="disabled")
-        self.app.state_changed()
+        self.app.state_changed()  # the strip takes its progress bar away
+        if not job.cancelled:
+            self.app.alert_done()
         if job.cancelled:
-            self.status.configure(text="Cancelled")
+            self.say("Cancelled")
         elif code == 0 and job.report:
-            self.status.configure(text="Done")
+            self.say(f"Done in {took:.0f} s")
+            if self._facts:  # for the time the panel expects the next run like it to take
+                key, runs, workers = self._facts
+                remember_time(key, runs, took, workers)
             self.suggest_folder()
+            self.panel.update_later()
             self.app.show_report(job.report)
         else:
-            self.status.configure(text="The run failed")
+            self.say("The run failed")
             self.show_log(True)
             written = [t for t in self.log.get().splitlines() if t.strip()]
             errors = [t for t in written if "error" in t.lower()]
@@ -553,4 +565,4 @@ class SimulateTab(ttk.Frame):
     def cancel(self):
         if self.job is not None:
             self.job.cancel()
-            self.status.configure(text="Cancelling…")
+            self.say("Cancelling…")
