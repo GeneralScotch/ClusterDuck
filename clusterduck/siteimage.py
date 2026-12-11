@@ -1,7 +1,7 @@
 """Aerial images of the club launch pads, fetched once and kept with ClusterDuck.
 
 Each image in clusterduck/sites/ has a JSON file beside it, written by
-tools/fetch_site_image.py: the latitude and longitude of the image's centre, its ground
+the fetch_site_image.py tool (kept with the developer files): the latitude and longitude of the image's centre, its ground
 scale in metres per pixel, and the credit the image source asks for. Nothing is downloaded
 when a report is made.
 """

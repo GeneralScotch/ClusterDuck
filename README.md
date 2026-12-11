@@ -117,11 +117,10 @@ python -m clusterduck myrocket.ork --info
   `starter_G80T` (single motor), `cluster_4xH128W`, `cluster_7xG80T`,
   `airstart_I284W_2xH128W` (outboard motors lit at the centre motor's burnout),
   `two_stage_I435T_I284W` and `dual_deploy_K1100T` (drogue at apogee, main at
-  250 m). `python tools/make_examples.py` rewrites them.
+  250 m).
 - `hydra.ork`: a two-stage cluster with two side boosters (9 x I200W core,
   3 x I200W sustainer, 3 x H128W in each side booster), dual deploy on every
   part. It carries OpenRocket's saved flight to compare against.
-- `stress/`: the stress-test rockets, some of them unstable on purpose.
 
 ## Thrust curves
 
@@ -685,21 +684,13 @@ shown once when the window is first opened.
 | --- | --- |
 | `clusterduck/` | The program: simulation, report, command line, and the window in `gui/` |
 | `clusterduck/help/` | The help pages shown with F1 |
-| `examples/` | Example designs; `examples/stress/` holds the stress-test rockets |
+| `examples/` | Example designs |
 | `motors/` | OpenRocket's motor database |
 | `assets/` | Logo and icon |
-| `tests/` | Unit tests; `tests/stress/` holds the stress-test scripts |
-| `tools/` | Helper scripts, such as the one that rewrites the example designs |
-| `docs/` | Stress-test plan and findings |
+| `docs/` | Stress-test findings |
 
 `results/` (reports) and `simulations/` (saved settings) are made as you use
 ClusterDuck and are not kept in git.
-
-## Tests
-
-```powershell
-python -m unittest discover tests
-```
 
 ## Licence
 
