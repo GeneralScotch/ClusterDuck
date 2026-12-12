@@ -23,6 +23,7 @@ from .safety_dialog import SafetyDialog
 from .setup_space import SetupSpace
 from .theme import px
 from .tooltip import attach
+from .site_dialog import SiteDialog, SiteEditor
 from .weather_dialog import WeatherDialog
 
 ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets"))
@@ -120,7 +121,7 @@ class App(tk.Tk):
         self.setup.show_settings()
 
     def show_site(self):
-        """The launch site list, from the chip on the strip."""
+        """The launch site setting, from the chip on the strip."""
         self.show_simulation()
         self.simulate.page.see(self.simulate.site)
         self.simulate.site.focus_set()
@@ -204,6 +205,8 @@ class App(tk.Tk):
         grab = self.grab_current()
         if isinstance(grab, WeatherDialog):
             return "weather"
+        if isinstance(grab, (SiteDialog, SiteEditor)):
+            return "simulate"
         space = self.spaces.select()
         if space == str(self.setup):
             return helptext.TAB_TOPICS[self.setup.topic]

@@ -18,11 +18,12 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 from .. import (evidence, gridref, helptext, offlinepage, ohduck, searchday, searchpack,
-                siteimage, terrain, timeline)
-from ..weatherdata import SITES, parse_time, utc_now
+                siteimage, sites_store, terrain, timeline)
+from ..weatherdata import parse_time, utc_now
 from . import forecast_age, jobs, prefs, theme
 from .mapview import MapView
 from .ohduck_dialog import ObservationDialog
+from .site_dialog import SiteBox
 from .tasks import Cancelled as _Cancelled, Task as _Task
 from .theme import L, M, S, XS, px
 from .timeline_view import TimelineView
@@ -57,9 +58,9 @@ def with_site(arguments, text):
     if not text or text == DESIGN_SITE:
         return list(arguments)
     out = [a for a in arguments if not a.startswith(("--lat=", "--lon=", "--site="))]
-    key = next((k for k, (name, _, _) in SITES.items() if name == text), None)
-    if key:
-        return out + [f"--site={key}"]
+    site = sites_store.named(text)
+    if site:
+        return out + [f"--site={site.key}"]
     latitude, longitude = gridref.parse(text)
     return out + [f"--lat={latitude:.6f}", f"--lon={longitude:.6f}"]
 
@@ -146,10 +147,10 @@ class OhDuckTab(ttk.Frame):
         self.open_button = ttk.Button(self, text="Open search pack…", command=self.open_pack)
         attach(helptext.SETTINGS["ohduck_open"], self.open_button)
         self.site_label = ttk.Label(self, text="Site")
-        self.site = ttk.Combobox(self, width=30,
-                                 values=[DESIGN_SITE] + [v[0] for v in SITES.values()])
-        self.site.set(DESIGN_SITE)
-        attach(helptext.SETTINGS["ohduck_site"], self.site_label, self.site)
+        self.site = SiteBox(self, ((DESIGN_SITE, "The site set in Set up"),), typing=True,
+                            on_help=lambda: app.show_help("simulate", "Launch site"))
+        attach(helptext.SETTINGS["ohduck_site"], self.site_label, self.site.entry,
+               self.site.button)
         self.when_label = ttk.Label(self, text="Launch (UTC)")
         self.when = ttk.Entry(self, width=17)
         attach(helptext.SETTINGS["ohduck_time"], self.when_label, self.when)

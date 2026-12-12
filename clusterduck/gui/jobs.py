@@ -15,12 +15,12 @@ import threading
 from dataclasses import dataclass
 
 from .. import cli  # first: it explains a missing package
-from .. import hardware, ohduck, ork, weatherdata
+from .. import hardware, ohduck, ork, sites_store, weatherdata
 from ..motordb import default_database
 from ..motors import load_database
 from ..ork import load_xml
 from ..weather import MODELS as WEATHER_MODELS
-from ..weatherdata import (OPENROCKET_DEFAULT_SITE, PAST_FROM, PAST_START, SITES, STATIONS,
+from ..weatherdata import (OPENROCKET_DEFAULT_SITE, PAST_FROM, PAST_START, STATIONS,
                            parse_levels, parse_time, sounding_time, utc_now)
 
 ROOT = cli.ROOT
@@ -491,17 +491,17 @@ def design_site(conditions, loaded=True):
 
 
 def club_site(latitude, longitude):
-    """The name of the UK club site at a typed latitude and longitude, or ""."""
+    """The name of the listed site at a typed latitude and longitude, or ""."""
     try:
         site = float(latitude), float(longitude)
     except ValueError:
         return ""
-    return next((name for name, lat, lon in SITES.values()
-                 if abs(lat - site[0]) < 1e-4 and abs(lon - site[1]) < 1e-4), "")
+    listed = sites_store.at(*site)
+    return listed.name if listed else ""
 
 
 def site_summary(form, conditions, loaded=True):
-    """(words, warning): what the line under the launch site list says. warning is True when the
+    """(words, warning): what the line under the launch site says. warning is True when the
     run would have no site, or the boxes are filled in wrongly."""
     latitude, longitude = form.get("lat", "").strip(), form.get("lon", "").strip()
     if latitude or longitude:
@@ -513,7 +513,7 @@ def site_summary(form, conditions, loaded=True):
         return "the design's site, once a design is loaded", False
     site, why = design_site(conditions)
     if site is None:
-        return (f"{why[0].upper()}{why[1:]}. Pick a club field, or type a latitude and longitude "
+        return (f"{why[0].upper()}{why[1:]}. Choose a site, or type a latitude and longitude "
                 "under Launch."), True
     return f"the design's: {site[0]:.4f}, {site[1]:.4f}", False
 

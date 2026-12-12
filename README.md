@@ -262,7 +262,9 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 * The site is `--lat` and `--lon`, else the design's. `--site` picks a UK club
   field instead: `ears` (Elsworth), `mrc` (Twycross), `sara` (Fairlie Moor),
   `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
-  (Heckington) or `mach` (Machrihanish); *Launch site* in Set up lists the same sites. Some of these points
+  (Heckington) or `mach` (Machrihanish); *Choose…* beside *Launch site*
+  in Set up opens the same list, to search, add to and change; `--site` takes
+  your own sites too, by the short name `--help` gives. Some of these points
   are a postcode or village, so near the field but not on it. The site is not
   part of the weather: it applies to every model, placing the landing map, the 3D
   ground and OhDuck's maps, so `--weather basic --site sara` flies a single wind at

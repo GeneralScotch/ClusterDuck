@@ -140,10 +140,23 @@ SETTINGS = {
     "rail_azimuth": "The compass direction the rail leans towards, when it is tilted.",
     "roll": "How far the rocket is turned about its axis on the rail, in degrees. It "
             "matters when the motors or fins are not symmetric.",
-    "site": "Where the rocket is launched from: the design's own site, a UK club field, or a "
-            "latitude and longitude typed under Launch. It is separate from the weather model, "
+    "site": "Where the rocket is launched from: the design's own site, a latitude and longitude "
+            "typed under Launch, or a site from the list, which Choose… opens to search, add to "
+            "and change. It is separate from the weather model, "
             "so any model can be flown at any site. It places the landing map, the 3D view's "
             "ground and OhDuck's maps, and Advanced weather is fetched for it.",
+    # Launch site window
+    "site_search": "Shows the sites with every word typed here in their name, short name or note.",
+    "site_add": "Add a site of your own. It is kept on this computer, for every design.",
+    "site_edit": "Change the name, position or note of the selected site.",
+    "site_delete": "Take the selected site off the list. Built-in ones can be restored.",
+    "site_restore": "Bring back the built-in sites you deleted, and undo your changes to the "
+                    "others. The sites you added stay.",
+    "site_name": "What the site is called in the list, in reports and in search packs.",
+    "site_where": "Where the rocket flies from, as latitude and longitude in degrees (north and "
+                  "east positive) or an OS or Irish grid reference. A grid reference gives the "
+                  "middle of its square, so use 8 figures or more to be within 10 m.",
+    "site_note": "Anything worth remembering about the site. The search looks here too.",
     "lat": "The latitude of the launch site in degrees, north positive. Picking a site under "
            "Essentials fills this in. Blank means the design's, but a design still at "
            "OpenRocket's default site in Florida has none.",
@@ -200,8 +213,8 @@ SETTINGS = {
                      "there and the site and time given here.",
     "ohduck_open": "Open a search pack made earlier (its pack.npz). Its cases open at once and "
                    "need no network.",
-    "ohduck_site": "Where the rocket was launched: a club field from the list, a grid reference, "
-                   "or latitude and longitude. Or the one set in Set up.",
+    "ohduck_site": "Where the rocket was launched: type a grid reference, or latitude and "
+                   "longitude, or press Choose… for the list of sites. Or the one set in Set up.",
     "ohduck_time": "When it flew or will fly, in UTC, such as 2026-07-12 13:00. The weather of "
                    "that time is then used. Blank uses the weather set in Set up.",
     "ohduck_prepare": "Make a search pack before the launch: maps for every way the recovery "

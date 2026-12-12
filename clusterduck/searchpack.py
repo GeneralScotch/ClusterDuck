@@ -19,13 +19,12 @@ from dataclasses import asdict, dataclass, fields
 
 import numpy as np
 
-from . import basemap, offlinepage, ohduck, safety, searchmap, siteimage, terrain
+from . import basemap, offlinepage, ohduck, safety, searchmap, sites_store, terrain
 from .montecarlo import Settings
 from .motors import MotorCurve
 from .replay import _CURVE, Replay, Source, _dump, _pack_weather, _unpack_weather
 from .report import recovery_rows
 from .weather import describe as weather_line
-from .weatherdata import SITES
 
 PAGE, KML, GPX, PACK = "search_map.html", "search_areas.kml", "search_points.gpx", "pack.npz"
 FORMAT = 1
@@ -61,10 +60,10 @@ def site_of(settings):
 def site_text(site):
     if not site:
         return "not set: positions are given from the pad"
-    key = siteimage.pad_key(site)
+    name = sites_store.name_at(site)
     words = offlinepage.position(site, 0.0, 0.0)
     where = " ".join(filter(None, (words["ref"], f"({words['latlon']})")))
-    return f"{SITES[key][0]}, pad at {where}" if key else where
+    return f"{name}, pad at {where}" if name else where
 
 
 def _motor_text(vehicle):
@@ -93,8 +92,7 @@ def describe(name, vehicle, settings, site, runs, when=""):
               ("Scatter between runs", spreads), ("Runs for each case", str(runs)),
               ("Made", datetime.datetime.now().strftime("%d %B %Y, %H:%M"))]
     subtitle = " - ".join(filter(None, (_motor_text(vehicle),
-                                        SITES[siteimage.pad_key(site)][0].split(",")[0]
-                                        if siteimage.pad_key(site) else "",
+                                        sites_store.name_at(site).split(",")[0],
                                         f"launch {when}" if when else "")))
     notes = []
     if settings.weather is None:

@@ -17,4 +17,4 @@ A report's folder also holds `replay.npz`, which is what the [3D view](help:anim
 
 ## What the window remembers
 
-Dark mode, the animation's graphics choices, recent designs and whether you accepted the [safety notice](help:limits) are kept in a small folder of your own settings (`ClusterDuck` inside your Windows application data folder).
+Dark mode, the animation's graphics choices, recent designs, your changes to the list of launch sites (`sites.json`) and whether you accepted the [safety notice](help:limits) are kept in a small folder of your own settings (`ClusterDuck` inside your Windows application data folder).

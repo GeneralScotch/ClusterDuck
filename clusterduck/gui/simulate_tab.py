@@ -9,22 +9,24 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from .. import hardware, helptext, parallel
+from .. import hardware, helptext, parallel, sites_store
 from ..files import free_folder
-from ..weatherdata import SITES
 from . import forecast_age, jobs, prefs, saved
 from .run_panel import RunPanel, remember_time, timing_key
+from .site_dialog import SiteBox
 from .tooltip import attach
 from .weather_dialog import WeatherDialog
 from .widgets import Note, ScrollFrame, Section, px
 
 # the settings most studies change, always in view; the rest fold away by group. "site" is the
-# launch site list, which fills in the latitude and longitude under Launch.
+# launch site, which fills in the latitude and longitude under Launch.
 ESSENTIALS = (("runs", "seed", "ignition_sigma"), ("weather", "site", "rail_length", "rail_angle"))
 COLUMNS = (("Monte Carlo", "Ignition", "Thrust curve", "Wind"),
            ("Launch", "Rocket overrides", "Recovery"))
 DESIGN_SITE = "The design's site"
 TYPED_SITE = "Typed under Launch"
+FIXED_SITES = ((DESIGN_SITE, "The one saved in the design"),
+               (TYPED_SITE, "Type your own latitude and longitude, without adding a site"))
 
 
 class SimulateTab(ttk.Frame):
@@ -185,18 +187,15 @@ class SimulateTab(ttk.Frame):
             variable.trace_add("write", lambda *a: self.update_hints())
 
     def _site_list(self, frame):
-        """The launch site: the design's, a UK club field, or typed. It only fills in Latitude
-        and Longitude under Launch, which every weather model flies at."""
+        """The launch site: the design's, one picked in the launch site window, or typed. It only
+        fills in Latitude and Longitude under Launch, which every weather model flies at."""
         row = frame.grid_size()[1]
         label = ttk.Label(frame, text="Launch site")
         label.grid(row=row, column=0, sticky="w", pady=1)
-        self.site = ttk.Combobox(frame, state="readonly", width=30,
-                                 values=[DESIGN_SITE] + [v[0] for v in SITES.values()]
-                                 + [TYPED_SITE])
-        self.site.set(DESIGN_SITE)
+        self.site = SiteBox(frame, FIXED_SITES, on_pick=self.pick_site, on_close=self.sites_changed,
+                            on_help=lambda: self.app.show_help("simulate", "Launch site"))
         self.site.grid(row=row, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=1)
-        self.site.bind("<<ComboboxSelected>>", lambda e: self.pick_site())
-        attach(helptext.SETTINGS["site"], label, self.site)
+        attach(helptext.SETTINGS["site"], label, self.site.entry, self.site.button)
         self.site_note = ttk.Label(frame, style="Muted.TLabel", justify="left",
                                    wraplength=px(self, 300))
         self.site_note.grid(row=row + 1, column=0, columnspan=3, sticky="w", pady=(0, 2))
@@ -357,12 +356,13 @@ class SimulateTab(ttk.Frame):
         return bool(design and design.vehicle is not None)
 
     def pick_site(self):
-        """Fill in Latitude and Longitude for the site picked from the list."""
-        chosen = next((v for v in SITES.values() if v[0] == self.site.get()), None)
-        if chosen:
-            self.vars["lat"].set(str(chosen[1]))
-            self.vars["lon"].set(str(chosen[2]))
-        elif self.site.get() == DESIGN_SITE:
+        """Fill in Latitude and Longitude for the site picked."""
+        picked = self.site.get()
+        chosen = sites_store.named(picked)
+        if chosen:  # the first box filled in changes what .site shows until the second is
+            self.vars["lat"].set(str(chosen.latitude))
+            self.vars["lon"].set(str(chosen.longitude))
+        elif picked == DESIGN_SITE:
             self.vars["lat"].set("")
             self.vars["lon"].set("")
         else:  # typed: open the boxes to type in
@@ -371,8 +371,12 @@ class SimulateTab(ttk.Frame):
             self.page.see(self.boxes["lon"])
             self.boxes["lat"].focus_set()
 
+    def sites_changed(self):
+        """The launch site window has closed: what it calls the site in use may have changed."""
+        self.vars["lat"].set(self.vars["lat"].get())
+
     def update_site(self):
-        """Show in the list the site the two boxes hold, and say under it where that is."""
+        """Show the site the two boxes hold, and say under it where that is."""
         form = self.values()
         latitude, longitude = form["lat"].strip(), form["lon"].strip()
         self.site.set(jobs.club_site(latitude, longitude)

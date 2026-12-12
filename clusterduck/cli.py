@@ -34,12 +34,12 @@ from .montecarlo import (DELAY_DISTRIBUTIONS, IGNITION_DISTRIBUTIONS, PendingStu
 from .motordb import import_database, openrocket_sources
 from .motors import load_library, resolve_motors
 from .ork import OrkError, load_rocket
-from . import hardware, ohduck, parallel, safety, terrain, weatherdata
+from . import hardware, ohduck, parallel, safety, sites_store, terrain, weatherdata
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
 from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
-from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SITES, SOURCES,
+from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SOURCES,
                           STATIONS, Request, WeatherError, nearest_station, obtain, parse_levels, parse_time,
                           sounding_time, utc_now)
 
@@ -167,9 +167,11 @@ def build_parser():
                    help="fly over flat ground at the pad's height instead of the real terrain "
                         "(by default, with a launch site, the heights of the land round it are "
                         "downloaded and the rocket lands on them)")
-    g.add_argument("--site", choices=SITES,
-                   help="a UK club launch site instead of --lat and --lon ("
-                        + ", ".join(f"{k} {v[0].split(',')[0]}" for k, v in SITES.items()) + ")")
+    sites = sites_store.sites()  # the club fields, and the sites kept in the window
+    g.add_argument("--site", choices=[s.key for s in sites],
+                   help="a UK club launch site, or one added in the window, instead of --lat and "
+                        "--lon (" + ", ".join(f"{s.key} {s.name.split(',')[0]}" for s in sites)
+                        .replace("%", "%%") + ")")
 
     g = p.add_argument_group("weather")
     g.add_argument("--weather", choices=("auto",) + WEATHER_MODELS, default="auto",
@@ -479,7 +481,7 @@ def validate(parser, args):
     if args.site:
         if args.lat is not None or args.lon is not None:
             parser.error("give --site or --lat and --lon, not both")
-        _, args.lat, args.lon = SITES[args.site]
+        args.lat, args.lon = sites_store.get(args.site).position
     if (args.lat is None) != (args.lon is None):
         parser.error("--lat and --lon go together")
     if args.lat is not None and not -90 <= args.lat <= 90:

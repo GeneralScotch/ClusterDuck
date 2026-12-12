@@ -25,7 +25,15 @@ Beside the settings, *This run* says what the next run will do: how many runs on
 
 ## Launch site
 
-*Launch site* picks where the rocket flies from: the design's own site, a UK club field, or *Typed under Launch* for your own *Latitude* and *Longitude* (in the Launch group). It is separate from the weather model, so Basic and Multilayer weather can be flown at a real site too. Picking a club field fills in the two boxes; a line under the list says which site the next run uses. Some of the listed points are a postcode or village near the field rather than on it.
+*Launch site* picks where the rocket flies from: press **Choose…** for the design's own site, a site from the list, or *Typed under Launch* for your own *Latitude* and *Longitude* (in the Launch group). It is separate from the weather model, so Basic and Multilayer weather can be flown at a real site too. Picking a site fills in the two boxes; a line under it says which position the next run uses. The list comes with UK club fields, and some of their points are a postcode or village near the field rather than on it: the note beside each says so.
+
+In the launch site window:
+
+- **Search** shows the sites with every word you type in their name, short name or note. Enter uses the selected one.
+- **Add…** and **Edit…** take a name, a position (latitude and longitude, or an OS or Irish grid reference) and a note.
+- **Delete** takes a site off the list. **Restore built-in sites** brings back the ones that came with ClusterDuck, as they were; sites you added stay.
+
+Changes are kept as you make them, on this computer, for every design. If you change the site in use, the next run uses the changed one.
 
 The site places the landing map (over the pad's aerial picture where there is one), the ground in the [3D view](help:animation) and the maps of [OhDuck](help:ohduck), and Advanced weather is fetched for it. A design still at OpenRocket's default site in Florida counts as having no site until you pick one. *Site altitude* stays a box of its own.
 
