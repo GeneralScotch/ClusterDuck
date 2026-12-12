@@ -24,6 +24,8 @@ STAGE_COLOURS = ((212, 63, 53), (47, 111, 196), (237, 142, 32), (64, 153, 82), (
                  (24, 150, 160), (190, 160, 30), (120, 124, 134))
 CANOPY_COLOURS = ((232, 96, 28), (205, 40, 52), (40, 108, 190), (232, 176, 24))
 WHITE = (233, 233, 229)
+GHOST_REACH = 10.0    # body lengths: a camera frames the ghost too while it is this near
+GHOST = (125, 175, 255, 105)   # the simulated flight beside a logged one: pale blue, see-through
 GREY = (188, 190, 194)
 DARK = (74, 76, 82)
 SOOT = (32, 32, 34)
@@ -142,6 +144,13 @@ def mesh(vertices, normals, triangles, colour):
     colours[:] = colour if len(colour) == 4 else (*colour, 255)
     return Mesh(vertices, np.array(normals, np.float32).reshape(-1, 3), colours,
                 np.array(triangles, np.uint32).reshape(-1, 3))
+
+
+def recoloured(part, colour):
+    """A mesh with the same shape in one colour, (r, g, b, opacity)."""
+    colours = np.empty((len(part.vertices), 4), np.uint8)
+    colours[:] = colour
+    return Mesh(part.vertices, part.normals, colours, part.triangles)
 
 
 def join(meshes):
@@ -596,17 +605,24 @@ class Drawing:
     lights: list = field(default_factory=list)  # (point, (r, g, b) 0..1, reach m) of flames
     decals: list = field(default_factory=list)  # (point, radius m, (r, g, b, opacity) 0..1)
     additive: bool = False  # the glows give light: added to what is behind them
+    ghosts: list = field(default_factory=list)  # (Mesh, 4 x 4 matrix), see-through and lit
 
 
 class Scene:
     """Everything needed to draw an animation: made once, then asked frame by frame. physics:
     flames and smoke worked out from the exhaust's physics (plume.py), as High quality has them."""
 
-    def __init__(self, animation, vehicle, sides=24, physics=False):
+    def __init__(self, animation, vehicle, sides=24, physics=False, ghost=None):
+        """ghost: another animation of the same vehicle, drawn see-through beside this one."""
         self.animation = animation
         meta = animation.meta
         self.meshes = stage_meshes(vehicle, sides)
         self.playback = Playback(animation, [m.bounds() for m in self.meshes])
+        self.ghost_animation = ghost
+        self.ghost = self.ghost_meshes = None
+        if ghost is not None:
+            self.ghost = Playback(ghost, [m.bounds() for m in self.meshes])
+            self.ghost_meshes = [recoloured(m, GHOST) for m in self.meshes]
         self.motors = meta["motors"]
         self.devices = meta["devices"]
         self.canopies = [None if d["kind"] == "streamer" else
@@ -618,7 +634,8 @@ class Scene:
         self.exhaust = plume.Exhaust(animation, self.playback) if physics else None
         self.smoke = None if physics else self._smoke()
         points = np.vstack([np.zeros(3)] + [self.playback.path(k, self.playback.end)
-                                            for k in self.playback.bodies])
+                                            for k in self.playback.bodies]
+                           + ([self.ghost.path(0, self.ghost.end)] if self.ghost else []))
         self.low, self.high = points.min(axis=0), points.max(axis=0)
         # the cameras start side on to the way the rocket drifts
         last = self.playback.path(0, self.playback.end)[-1]
@@ -668,12 +685,19 @@ class Scene:
             out.append((device, tied + (across, 0.0, height), (filled,) * 3, tied))
         return out
 
-    def camera(self, view, time, ground=None):
-        """Where to look from. ground(east, north) is the height of the ground there."""
+    def camera(self, view, time, ground=None, ghost=True):
+        """Where to look from. ground(east, north) is the height of the ground there. ghost:
+        whether the ghost is drawn, so that a camera following the rocket keeps it in view."""
         p = self.playback
         floor = ground or (lambda east, north: 0.0)
         pose = p.pose(view.body if p.exists(view.body, time) else 0, time)
         target, size = pose.centre.copy(), max(pose.size, 0.3)
+        if ghost and self.ghost is not None and view.mode != "overview" and view.body == 0:
+            other = self.ghost.pose(0, time)           # between the two while they are near
+            gap = float(np.linalg.norm(other.centre - target))
+            if gap < GHOST_REACH * max(pose.size, other.size):
+                target = (target + other.centre) / 2
+                size = max(size, gap + 0.5 * (pose.size + other.size))
         if pose.state != LANDED:
             reach = max((where[2] - tied[2] + 0.5 * math.sqrt(self.devices[d]["area"])
                          for d, where, _, tied in self._chutes(pose)), default=0.0)
@@ -710,8 +734,9 @@ class Scene:
                                              math.cos(elevation) * math.cos(bearing),
                                              math.sin(elevation)])
 
-    def draw(self, time, ground=None, trails=True, effects=True, labels=True):
-        """The things to draw at a moment; the three switches each leave out only their own."""
+    def draw(self, time, ground=None, trails=True, effects=True, labels=True, ghost=True,
+             ghost_trails=True):
+        """The things to draw at a moment; the switches each leave out only their own."""
         p = self.playback
         solids, glows, lines, names = [(self.pad, np.eye(4))], [], [], []
         rich = effects and self.exhaust is not None
@@ -748,12 +773,32 @@ class Scene:
             if labels:
                 said = "Rocket" if len(pose.members) > 1 and k == 0 else p.names[k]
                 names.append((pose.centre + (0.0, 0.0, 0.6 * pose.size), said, colour))
+        ghosts = []
+        if self.ghost is not None and (ghost or ghost_trails):
+            ghosts = self._ghosts(time, lines, ghost, ghost_trails)
         if not rich:
-            return Drawing(solids, glows, lines, self._puffs(time) if effects else _NONE, names)
+            return Drawing(solids, glows, lines, self._puffs(time) if effects else _NONE, names,
+                           ghosts=ghosts)
         made = self.exhaust.frame(time, poses, ground)
         for vertices, colours, triangles in made.flames:
             glows.append((Mesh(vertices, np.zeros_like(vertices), colours, triangles), np.eye(4)))
-        return Drawing(solids, glows, lines, made.puffs, names, made.lights, made.decals, True)
+        return Drawing(solids, glows, lines, made.puffs, names, made.lights, made.decals, True,
+                       ghosts)
+
+    def _ghosts(self, time, lines, bodies=True, trails=True):
+        """The ghost's bodies as see-through solids (returned) and its paths (added to lines)."""
+        g, solids = self.ghost, []
+        for k in g.bodies:
+            if not g.exists(k, time):
+                continue
+            if bodies:
+                pose = g.pose(k, time)
+                model = placed(pose.attitude, pose.origin)
+                solids += [(self.ghost_meshes[s], model) for s in pose.members]
+            path = g.path(k, time) if trails else ()
+            if len(path) > 1:
+                lines.append((path, (*GHOST[:3], 210), 2.0, False))
+        return solids
 
     def _flame(self, pose, motor, newtons, time):
         spec = self.motors[motor]

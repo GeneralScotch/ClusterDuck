@@ -71,6 +71,9 @@ def _nose_along(quat, direction):
                  turn[0] * quat[1:] + quat[0] * turn[1:] + np.cross(turn[1:], quat[1:])]
 
 
+nose_along = _nose_along  # for others: the nose turned the shortest way to point along a direction
+
+
 class _Recorder:
     """Keeps frames of one run of a batch as it flies (Batch.watch)."""
 

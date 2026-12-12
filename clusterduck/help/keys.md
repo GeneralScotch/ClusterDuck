@@ -4,7 +4,7 @@
 - **Ctrl+O** opens a design.
 - **Ctrl+R** runs the simulation.
 - **Ctrl+S** saves the simulation. **Ctrl+L** loads one.
-- **Ctrl+1**, **Ctrl+2** and **Ctrl+3** show Set up, Results and Recover (OhDuck!). **Ctrl+4** shows the 3D view in Results.
+- **Ctrl+1**, **Ctrl+2** and **Ctrl+3** show Set up, Results and Recover (OhDuck!). **Ctrl+4** shows the 3D view in Results. **Ctrl+5** shows [Review](help:review).
 - **Ctrl+D** switches dark mode.
 - **Left** and **Right** step through the charts in Results, and from event to event in the 3D view.
 - **Space** plays or pauses the [animation](help:animation).

@@ -30,7 +30,7 @@ The *File* menu opens designs, including recent ones. *Dark mode* (the *View*
 menu) switches to dark greys and is remembered; the rocket drawing follows it and
 the charts stay on white. Shortcuts: Ctrl+O to open, Ctrl+R to run, Ctrl+S /
 Ctrl+L to save / load a simulation, Ctrl+D for dark mode, Ctrl+1 to 3 for the
-spaces, Ctrl+4 for the 3D view, F1 for help.
+spaces, Ctrl+4 for the 3D view, Ctrl+5 for Review, F1 for help.
 
 The *File* menu also saves your work, in the `simulations` folder by default:
 
@@ -54,12 +54,46 @@ The window has three spaces:
   runs, every run and settings.
 - **Recover**: OhDuck!, where to look for a lost rocket: see
   [OhDuck](#ohduck-finding-a-lost-rocket).
+- **Review**: open the log a flight computer recorded and compare it with the
+  simulation: see [Review](#review-comparing-a-flight-with-the-simulation).
 
 **Help is built in.** Press **F1** for the page about the part of the window you are in, or open
 the *Help* menu: getting started, every setting, the weather models, how to read the
 charts, troubleshooting and a glossary. Hover over a setting for a line about it,
 and use the **?** beside each group of settings or in the Weather window. This
 README covers the setup, the command line and the method.
+
+## Review: comparing a flight with the simulation
+
+**Review** reads the log of a flight computer (press *Open flight log*, or drag the file
+onto it), finds the events of the flight in it, and compares it with a simulated flight:
+the design in Set up as it is, a saved simulation, or a finished report (which also says
+how usual the flight was among its Monte Carlo runs). F1 there has the full guide.
+
+- **Computers.** Read as the maker's own software writes them, and checked against real
+  files: Altus Metrum (AltosUI CSV), Featherweight (the Blue Raven app and Raven
+  Interface Program CSVs, and the GPS tracker), PerfectFlite (the StratoLogger, SL100,
+  Pnut and Alt15K text exports), Entacore (AIM XTRA) and the Altimeter Cloud Mercury.
+  Any other table of numbers with a time column is read from its headings, with a
+  window to correct the columns. Eggtimer, Missile Works and Jolly Logic are
+  recognised by name only: no real file of theirs has been checked. Raw binary files
+  cannot be read: export the flight as CSV.
+- **Events.** Liftoff, burnout, ignition, ejection charge, apogee, parachute opening
+  and landing, each saying whether the computer logged it or it was found from the
+  data, and how sure that is. Drag, add, delete or pair any of them. Charges that fire
+  within a few seconds of each other (an output repeated for redundancy) count once.
+- **Compare.** Charts of height, speed, acceleration, Mach number, descent rate and
+  the GPS ground track over the simulation's, a table of the differences, and
+  suggestions (a drag and an impulse factor) that are only shown, never applied.
+  The table saves as CSV and the charts as a picture.
+- **3D replay.** The flight in the [3D view](#3d-view) with the simulation as a pale
+  ghost beside it. The rocket's height and ground track are the log's; its nose follows
+  the flight path, or the gyros where the log has them (the nose axis is found from the
+  accelerometer, and how the rocket leaned is fitted to its path).
+- **Saving.** *File*, *Save review* keeps the log, your edits and the comparison in
+  one `.cdreview` file, which opens on another computer.
+
+A comparison does not show that a rocket is safe to fly.
 
 ## 3D view
 
@@ -689,7 +723,8 @@ shown once when the window is first opened.
 | `assets/` | Logo and icon |
 | `docs/` | Stress-test findings |
 
-`results/` (reports) and `simulations/` (saved settings) are made as you use
+`results/` (reports), `simulations/` (saved settings) and `reviews/` (saved reviews) are
+made as you use
 ClusterDuck and are not kept in git.
 
 ## Licence

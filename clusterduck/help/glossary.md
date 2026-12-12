@@ -2,6 +2,7 @@
 
 - **Angle of attack (AoA).** The angle between the rocket's axis and the airflow. A large one means the rocket is not flying nose first.
 - **Apogee.** The highest point of the flight.
+- **Ghost.** The simulated flight drawn see-through beside a logged one in the [3D replay](help:review).
 - **Calibre.** One body diameter. Stability is measured in calibres.
 - **Centre of gravity (CG).** The balance point of the rocket.
 - **Centre of pressure (CP).** The point where the air forces on the rocket act. For a stable rocket it is behind the CG.

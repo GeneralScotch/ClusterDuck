@@ -11,22 +11,19 @@ import datetime as dt
 import math
 import os
 import pathlib
-import queue
 import re
-import threading
 import time
 import tkinter as tk
-import traceback
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 from .. import (evidence, gridref, helptext, offlinepage, ohduck, searchday, searchpack,
                 siteimage, terrain, timeline)
-from ..ork import OrkError
 from ..weatherdata import SITES, parse_time, utc_now
 from . import forecast_age, jobs, prefs, theme
 from .mapview import MapView
 from .ohduck_dialog import ObservationDialog
+from .tasks import Cancelled as _Cancelled, Task as _Task
 from .theme import L, M, S, XS, px
 from .timeline_view import TimelineView
 from .tooltip import attach
@@ -39,44 +36,6 @@ STATES = ((ohduck.PLANNED, "As planned"), (ohduck.FAILED, "Did not happen"),
 DESIGN_SITE = "As in Set up"
 AS_DESCRIBED = "As marked on the timeline"
 CAVEATS = "Not modelled: trees, buildings, water, or wind that differs across the field."
-
-
-class _Cancelled(Exception):
-    pass
-
-
-class _Task:
-    """Work in the background. Its progress and result are read from the window's thread."""
-
-    def __init__(self, label, work, done=None):
-        self.label, self.done = label, done
-        self.said, self.progress = label, None
-        self.cancelled = False
-        self.started = time.monotonic()
-        self.result = queue.Queue()
-        threading.Thread(target=self._run, args=(work,), daemon=True).start()
-
-    def _check(self):
-        if self.cancelled:
-            raise _Cancelled
-
-    def _progress(self, done, total):
-        self._check()
-        self.progress = (done, total)
-
-    def _say(self, text):
-        self._check()
-        self.said, self.progress = text, None
-
-    def _run(self, work):
-        try:
-            self.result.put(("done", work(self._progress, self._say)))
-        except _Cancelled:
-            self.result.put(("cancelled", None))
-        except (OrkError, ValueError, OSError) as exc:
-            self.result.put(("error", jobs.friendly(str(exc))))
-        except Exception:  # shown rather than lost with the thread
-            self.result.put(("error", traceback.format_exc()[-1500:]))
 
 
 def about(count):

@@ -18,6 +18,7 @@ from .header import Header
 from .help_window import HelpWindow
 from .ohduck_tab import OhDuckTab
 from .reports_tab import ReportsTab
+from .review_tab import ReviewTab
 from .safety_dialog import SafetyDialog
 from .setup_space import SetupSpace
 from .theme import px
@@ -59,7 +60,7 @@ class App(tk.Tk):
             self.new_link.bind("<Button-1>", lambda e: self.show_help("start"))
 
         self.design = self.simulate = self.reports = self.animation = self.header = None
-        self.ohduck = None
+        self.ohduck = self.review = None
         # the strip first: the run's progress bar in it is the Settings page's
         self.header = Header(self)
         self.header.pack(side="top", fill="x")
@@ -71,9 +72,11 @@ class App(tk.Tk):
         self.animation = AnimationTab(self.reports.pages, self)
         self.reports.add_view(self.animation)
         self.ohduck = OhDuckTab(self.spaces, self)
+        self.review = ReviewTab(self.spaces, self)
         self.spaces.add(self.setup, text="  1  Set up  ")
         self.spaces.add(self.reports, text="  2  Results  ")
         self.spaces.add(self.ohduck, text="  3  Recover: OhDuck!  ")
+        self.spaces.add(self.review, text="  4  Review  ")
         self.spaces.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.header.refresh()
         self._build_menu(before=self.header)
@@ -157,6 +160,17 @@ class App(tk.Tk):
     def show_ohduck(self):
         self.spaces.select(self.ohduck)
 
+    def show_review(self):
+        self.spaces.select(self.review)
+
+    def open_review(self):
+        self.show_review()
+        self.review.open_review_dialog()
+
+    def save_review(self):
+        self.show_review()
+        self.review.save_review()
+
     def on_view(self):
         """Whether the 3D view is what is showing."""
         return (self.spaces.select() == str(self.reports)
@@ -195,6 +209,8 @@ class App(tk.Tk):
             return helptext.TAB_TOPICS["animation" if self.on_view() else "reports"]
         if space == str(self.ohduck):
             return helptext.TAB_TOPICS["ohduck"]
+        if space == str(self.review):
+            return helptext.TAB_TOPICS["review"]
         return "start"
 
     def show_help(self, topic=None, anchor=""):
@@ -263,6 +279,9 @@ class App(tk.Tk):
         files.add_command(label="Save simulation…", accelerator="Ctrl+S",
                           command=self._when_free(self.save_simulation))
         files.add_separator()
+        files.add_command(label="Open review…", command=self._when_free(self.open_review))
+        files.add_command(label="Save review…", command=self._when_free(self.save_review))
+        files.add_separator()
         files.add_command(label="Load settings…", command=self._when_free(self.load_settings))
         files.add_command(label="Save settings…", command=self._when_free(self.save_settings))
         files.add_separator()
@@ -271,7 +290,8 @@ class App(tk.Tk):
 
         view = tk.Menu(self, tearoff=False)
         pages = (("Set up", self.show_setup), ("Results", self.show_reports),
-                 ("Recover: OhDuck!", self.show_ohduck), ("3D view", self.show_animation))
+                 ("Recover: OhDuck!", self.show_ohduck), ("3D view", self.show_animation),
+                 ("Review", self.show_review))
         for number, (label, action) in enumerate(pages, start=1):
             view.add_command(label=label, accelerator=f"Ctrl+{number}",
                              command=self._when_free(action))
@@ -303,6 +323,7 @@ class App(tk.Tk):
                 "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
                 "<Control-Key-1>": self.show_setup, "<Control-Key-2>": self.show_reports,
                 "<Control-Key-3>": self.show_ohduck, "<Control-Key-4>": self.show_animation,
+                "<Control-Key-5>": self.show_review,
                 "<Control-d>": self.toggle_dark}
         self.bind_all("<F1>", lambda e: self.show_help())
         for key, action in keys.items():
@@ -363,6 +384,8 @@ class App(tk.Tk):
     def _set_file_menu(self):
         state = "normal" if self.design.path else "disabled"
         self.file_menu.entryconfigure("Save simulation…", state=state)
+        self.file_menu.entryconfigure(
+            "Save review…", state="normal" if self.review.can_save_review() else "disabled")
 
     # --- saved settings and simulations ------------------------------------
 

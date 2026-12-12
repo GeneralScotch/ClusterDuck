@@ -15,5 +15,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
-# Saved settings and simulations
+# Saved settings, simulations and reviews
 simulations/
+reviews/

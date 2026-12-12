@@ -35,6 +35,7 @@ VERTEX_ARRAY, NORMAL_ARRAY, COLOR_ARRAY, COORD_ARRAY = 0x8074, 0x8075, 0x8076, 0
 FLOAT, UBYTE, UINT = 0x1406, 0x1401, 0x1405
 RGB, RGBA = 0x1907, 0x1908
 SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE = 0x0302, 0x0303, 1
+LESS, LEQUAL = 0x0201, 0x0203
 _TYPES = {"i": ctypes.c_int, "u": ctypes.c_uint, "f": ctypes.c_float, "p": ctypes.c_void_p,
           "b": ctypes.c_ubyte}
 _FUNCTIONS = {  # name: argument types
@@ -51,7 +52,7 @@ _FUNCTIONS = {  # name: argument types
     "glTexParameteri": "uui", "glPixelStorei": "ui",
     "glFogi": "ui", "glFogf": "uf", "glFogfv": "up", "glReadPixels": "iiiiuup", "glFinish": "",
     "glHint": "uu",
-    "glGetIntegerv": "up", "glPolygonOffset": "ff"}
+    "glGetIntegerv": "up", "glPolygonOffset": "ff", "glColorMask": "bbbb", "glDepthFunc": "u"}
 
 
 class Unavailable(RuntimeError):
@@ -432,6 +433,7 @@ class Renderer:
         else:
             self._glows(drawing.glows)
             self._puffs(drawing.puffs, world)
+        self._ghosts(drawing.ghosts)
         gl.glDisable(FOG)
         matrix = projection @ world
         self._labels(drawing.labels, matrix, width, height, credit, overlay)
@@ -524,6 +526,23 @@ class Renderer:
         gl.glDisableClientState(COLOR_ARRAY)
         gl.glDisable(LIGHT1)
         gl.glDisable(LIGHTING)
+
+    def _ghosts(self, solids):
+        """Bodies drawn see-through, each pixel once: first only their depth is written, then
+        their colour where that is the nearest, so that their insides do not show through."""
+        if not solids:
+            return
+        gl = self.gl
+        gl.glColorMask(0, 0, 0, 0)
+        self._solids(solids)
+        gl.glColorMask(1, 1, 1, 1)
+        gl.glDepthFunc(LEQUAL)
+        gl.glEnable(BLEND)
+        gl.glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(0)
+        self._solids(solids)
+        gl.glDepthMask(1)
+        gl.glDepthFunc(LESS)
 
     def _flame_light(self, lights):
         """The flames light what is near them, fading as one over the distance squared past

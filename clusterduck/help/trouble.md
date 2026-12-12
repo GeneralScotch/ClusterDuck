@@ -20,6 +20,18 @@ A margin below 1 calibre means the rocket may be marginally stable. Compare the 
 - The weather download failed. Check your internet connection, or choose another source.
 - The design is at OpenRocket's default Florida site and an advanced weather source needs a real one.
 
+## A flight log will not open
+
+The message says why. Common causes:
+
+- The file is a **summary** (such as the Blue Raven's) or a **raw binary** download: export the flight as CSV or text from the maker's own software. See [Review a flight](help:review).
+- It is a table whose columns cannot be told apart: the window that opens shows a guess for you to correct.
+- The log is too short (under a second) or holds no height or acceleration.
+
+## The events of a log look wrong
+
+Drag an event to where it happened, delete one that is not, or add one that was missed. If every time is a little early or late, change **Liftoff taken as**. Charges the computer fired together count once, and a parachute opening is believed only where the descent slowed far more than the barometer's own wander.
+
 ## The weather summary shows a warning
 
 The Weather window shows mistakes in red as you leave each box, and *OK* will not close it until they are fixed.

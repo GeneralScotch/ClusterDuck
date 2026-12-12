@@ -23,8 +23,10 @@ SPEEDS = ("0.1×", "0.25×", "0.5×", "1×", "2×", "5×", "10×", "50×")
 QUALITY = (("low", "Low"), ("medium", "Medium"), ("high", "High"))
 SWITCHES = (("imagery", "Satellite imagery"), ("hills", "Hills"), ("paths", "Flight path lines"),
             ("effects", "Flames and smoke"), ("labels", "Name labels"), ("haze", "Distance haze"),
-            ("bar", "Information bar"))
+            ("bar", "Information bar"), ("ghost", "Simulated flight (ghost)"),
+            ("ghost_path", "Ghost's path line"))
 MAP_SWITCHES = ("imagery", "hills")
+GHOST_SWITCHES = ("ghost", "ghost_path")   # only a logged flight has a simulation beside it
 RATES = {"low": 30, "medium": 60, "high": 60}  # pictures a second
 _PROGRESS = re.compile(r"\s*Animating:\s*(\d+)\s*%")
 # these use the space bar or the arrows themselves
@@ -56,6 +58,7 @@ class AnimationTab(ttk.Frame):
         self.report = None    # the report whose animation is loaded
         self._stamp = None    # of the animation file loaded
         self.external = None  # (vehicle, title, the report open then) of a search's flight
+        self.back_to = None   # where "Back" goes from such a flight, if not to the report
         self.scene = self.bar = self.land = None
         self.view = self.renderer = None
         self.full = None      # the full screen window while it is open, with .stage etc.
@@ -173,6 +176,10 @@ class AnimationTab(ttk.Frame):
         self.full_button = ttk.Button(bar, text="Full screen", command=self.go_full)
         self.full_button.grid(row=0, column=7, padx=(px(self, S), 0))
         attach(helptext.SETTINGS["animation_full"], self.full_button)
+        # a logged flight: its numbers and those of the simulation beside it
+        self.ghost_line = ttk.Label(self.viewer, style="Muted.TLabel", anchor="w")
+        self.ghost_line.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(px(self, XS), 0))
+        self.ghost_line.grid_remove()
 
     # --- what to show --------------------------------------------------------
 
@@ -266,27 +273,34 @@ class AnimationTab(ttk.Frame):
     def _key(report):
         return None if report is None else (report.path, report.data_token)
 
-    def show_flight(self, flight, vehicle, land, title):
-        """Show a flight that is not a report's: the run of a search that fits best."""
+    def show_flight(self, flight, vehicle, land, title, ghost=None, back=None, said=None):
+        """Show a flight that is not a report's: the run of a search that fits best, or a logged
+        flight with the simulation beside it as a see-through ghost (back: what the button
+        that leaves it does instead of going back to the report)."""
         if self.job is not None:
             self.cancel()
             self.job = None
         self._unload()
         low = self.graphics["quality"] == "low"
         made = scene.Scene(flight, vehicle, sides=12 if low else 24,
-                           physics=self.graphics["quality"] == "high")
+                           physics=self.graphics["quality"] == "high", ghost=ghost)
         self.scene, self.bar, self.land = made, hud.Bar(made), land
         self.external = (vehicle, title,
                          self._key(self.app.reports.report if self.app.reports else None))
+        self.back_to = back
         self.time = made.playback.start
-        self._fill(flight, "OhDuck: the run of the search that best fits what was marked and seen.")
+        self._fill(flight, said or
+                   "OhDuck: the run of the search that best fits what was marked and seen.")
         self._show_viewer()
         if self._make_view():
             self._move(self.time)
 
     def leave_flight(self):
+        back = self.back_to
         self._unload()
         self.refresh()
+        if back is not None:
+            back()
 
     # --- making one --------------------------------------------------------------
 
@@ -375,7 +389,7 @@ class AnimationTab(ttk.Frame):
             runs = flight.choice.get("runs")
             said = f"Run {run}" + (f" of {runs}" if runs else "")
             said += ": the one nearest the median apogee, time to apogee and landing point."
-        if self.land is None:
+        if self.land is None and self.scene.ghost is None:
             said += ("  No map could be downloaded: Make again to retry."
                      if terrain.real_site(flight.meta["site"])
                      else "  " + terrain.no_map_reason(flight.meta["site"]))
@@ -398,6 +412,10 @@ class AnimationTab(ttk.Frame):
             name = dict(SWITCHES)[key]
             self.graphics_menu.entryconfigure(
                 name, state="normal" if self.land is not None else "disabled")
+        for key in GHOST_SWITCHES:
+            self.graphics_menu.entryconfigure(
+                dict(SWITCHES)[key], state="normal" if self.scene.ghost is not None
+                else "disabled")
 
     def _show_viewer(self):
         self.message.grid_remove()
@@ -405,9 +423,14 @@ class AnimationTab(ttk.Frame):
         flight = self.scene.animation
         if self.external is not None:
             self.title.configure(text=self.external[1])
+            self.back.configure(text="Back to Review" if self.back_to else "Back to the report")
             self.back.grid()
         else:
             self.title.configure(text=flight.meta["design"])
+        if self.scene.ghost is not None:
+            self.ghost_line.grid()
+        else:
+            self.ghost_line.grid_remove()
         self.subtitle.configure(text=self._said_about)
         if flight.warnings:
             self.warning.configure(text="\n".join(jobs.friendly(w) for w in flight.warnings))
@@ -425,7 +448,8 @@ class AnimationTab(ttk.Frame):
             window.close()
         self._drop_view()
         self.scene = self.bar = self.land = None
-        self.report = self._stamp = self.external = None
+        self.report = self._stamp = self.external = self.back_to = None
+        self.ghost_line.grid_remove()
 
     # --- the drawing surface ----------------------------------------------------
 
@@ -501,9 +525,10 @@ class AnimationTab(ttk.Frame):
             return
         g, view = self.graphics, self.camera
         ground = self.land.height if self.land is not None and g["hills"] else None
-        camera = self.scene.camera(view, self.time, ground)
+        camera = self.scene.camera(view, self.time, ground, ghost=g["ghost"])
         drawing = self.scene.draw(self.time, ground, trails=g["paths"], effects=g["effects"],
-                                  labels=g["labels"])
+                                  labels=g["labels"], ghost=g["ghost"],
+                                  ghost_trails=g["ghost_path"])
         size = hud.fit(width, px(self, 100) / 100)
         if g["bar"]:
             look = camera.target - camera.eye
@@ -637,7 +662,26 @@ class AnimationTab(ttk.Frame):
             self.full.clock.configure(text=said)
         if mark:
             self._mark()
+        self._readout()
         self._request()
+
+    def _readout(self):
+        """With a ghost: the flight and the simulation side by side, and how they differ."""
+        if self.scene is None or self.scene.ghost is None:
+            return
+        log = self.scene.playback.telemetry(0, self.time)
+        sim = self.scene.ghost.telemetry(0, min(self.time, self.scene.ghost.end))
+
+        def mach(value):
+            return "" if value is None else f"  Mach {value:.2f}"
+
+        both = log["mach"] is not None and sim["mach"] is not None
+        self.ghost_line.configure(text=(
+            f"Flight log {log['altitude']:,.0f} m  {log['speed']:,.0f} m/s{mach(log['mach'])}"
+            f"     Simulation {sim['altitude']:,.0f} m  {sim['speed']:,.0f} m/s{mach(sim['mach'])}"
+            f"     Difference {log['altitude'] - sim['altitude']:+,.0f} m  "
+            f"{log['speed'] - sim['speed']:+,.0f} m/s"
+            + (f"  Mach {log['mach'] - sim['mach']:+.2f}" if both else "")))
 
     def _mark(self):
         """Pick out in the list the last thing to have happened."""
@@ -736,7 +780,8 @@ class AnimationTab(ttk.Frame):
                        else self.report.replay().vehicle())
             self.scene = scene.Scene(self.scene.animation, vehicle,
                                      sides=12 if quality == "low" else 24,
-                                     physics=quality == "high")
+                                     physics=quality == "high",
+                                     ghost=self.scene.ghost_animation)
             self.bar = hud.Bar(self.scene)
             self._make_view()
 

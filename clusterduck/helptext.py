@@ -23,6 +23,7 @@ TOPICS = (
     ("weather", "Weather"),
     ("reports", "Results and charts"),
     ("animation", "The 3D view"),
+    ("review", "Review a flight"),
     ("ohduck", "Recover: finding a lost rocket"),
     ("recovery", "Recovery and descent"),
     ("staging", "Staging and boosters"),
@@ -35,7 +36,7 @@ TOPICS = (
 )
 TITLES = dict(TOPICS)
 TAB_TOPICS = {"design": "design", "simulate": "simulate", "reports": "reports",
-              "animation": "animation", "ohduck": "ohduck"}
+              "animation": "animation", "ohduck": "ohduck", "review": "review"}
 
 # One or two sentences for each setting: what it does and what the blank or usual value means.
 # The Simulate and Weather windows show these as tooltips and the Simulate page lists them.
@@ -182,7 +183,8 @@ SETTINGS = {
                         "back far enough to see the whole flight. Drag the picture to look round, "
                         "turn the wheel to move nearer or further, and double-click to reset.",
     "animation_speed": "How fast the flight plays: 1× is as it happens.",
-    "animation_graphics": "How good the picture is, and which extras it shows. Low is lightest on "
+    "animation_graphics": "How good the picture is, and which extras it shows (for a logged flight, the "
+                          "simulated flight beside it and its path line). Low is lightest on "
                           "the computer. Switching something off hides only that thing.",
     "animation_again": "Fly the run again and download the map again, replacing this animation.",
     # Full screen
@@ -229,6 +231,45 @@ SETTINGS = {
     "ohduck_takes": "Which half the parachutes stayed with when the cord broke.",
     "ohduck_observations": "Add something that was seen or measured. The runs that match it "
                            "count for more.",
+    # Review
+    "review_open": "Choose the log a flight computer recorded. A CSV exported by the computer's own "
+                   "software is read; for most, the columns are recognised by their headings.",
+    "review_flights": "The file holds more than one flight (or the computer restarted): choose which to look "
+                      "at.",
+    "review_trace": "Click the height curve to pick a moment, then add an event there.",
+    "review_add": "The kind of event to add, and the seconds after liftoff to put it at: click the height "
+                  "curve or double-click the line of the log to fill the time in. 'Set kind' changes the "
+                  "kind of the event picked.",
+    "review_delete": "Delete the event picked (it can be brought back with Undo edits).",
+    "review_undo": "Put the event picked back as it was found, or bring back one that was deleted.",
+    "review_again": "Look at the log again. What you added, moved or deleted stays as it is.",
+    "review_offset": "Times are measured from the liftoff found in the log. If that came a little early or "
+                     "late, move it here: every time after liftoff moves with it.",
+    "review_pair": "Say which simulated event the logged one picked is: click the simulated one on the "
+                   "line below, then Pair.",
+    "review_unpair": "Leave the logged event picked without a simulated partner.",
+    "review_source": "What to compare the flight with: the design and settings in the Set up tab as they are "
+                     "now, a simulation saved from it (.cdsim), or a finished report. The nominal run is "
+                     "flown (nothing scattered); a report also gives the spread of its runs, to say how "
+                     "usual the flight was.",
+    "review_replay": "Watch the flight in 3D with the simulated flight beside it as a pale ghost. The rocket "
+                     "is placed from the log; the motors, parachutes and stages that have left follow the "
+                     "simulation, timed by the events matched between the two.",
+    "review_gyros": "For a log with gyros: how the rocket is turned in the 3D replay. 'Find the nose' takes "
+                    "the axis that the motors push along (from the three-axis accelerometer); if the board "
+                    "reads the other way round, or has no three-axis accelerometer, say which axis points "
+                    "at the nose. Which way the rocket leaned is fitted to its path of flight, so a nearly "
+                    "straight flight only gets its spin from the gyros. 'Don't use the gyros' draws the "
+                    "nose along the path.",
+    "review_weather": "'Of the launch day' uses the weather recorded for the day and place of the launch "
+                      "(downloaded: a launch time such as 2026-07-12 13:00 is needed, and the place is taken "
+                      "from the log's GPS if it has one). 'As set in Set up' uses the weather chosen in Set "
+                      "up. Only the Set up tab and saved simulations use this.",
+    "review_fly": "Fly the simulation again with these choices (or stop one that is flying).",
+    "review_chart": "What to draw. Point at a chart to read off both flights at that moment. The ground "
+                    "track needs a log with GPS.",
+    "review_save_table": "Save the table as a CSV file, to open in a spreadsheet.",
+    "review_save_charts": "Save every chart of the flight against the simulation as one picture (PNG).",
 }
 
 

@@ -15,6 +15,10 @@ A page of the report open in **Results**, after the charts: a 3D replay of one f
 - **◀ Event** and **Event ▶**, or the left and right arrow keys, step from one event to the next. Click an event in the list to go straight to it.
 - The speed box slows the flight to a tenth or runs it up to 50 times faster, and the slider goes to any moment.
 
+## A flight from a log
+
+The [Review](help:review) space's **3D replay** button shows a flight computer's log here, with the simulation beside it as a pale ghost. **Back to Review** returns, and the *Graphics* menu has switches for the ghost and its path line.
+
 ## Cameras
 
 The **Camera** box follows any stage or booster (until it separates, the camera follows the whole rocket), watches from beside the pad, or stands back to show the whole flight. Drag the picture to look round, turn the mouse wheel to move nearer or further, and double-click to reset.

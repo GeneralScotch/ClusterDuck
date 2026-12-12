@@ -21,7 +21,7 @@ ClusterDuck flies your rocket design hundreds of times on the computer, each tim
 
 ## Where things are
 
-- The window has three spaces: **Set up** (the design and the settings of the run), **Results** (the reports, with their charts and the [3D view](help:animation)) and **Recover** ([OhDuck!](help:ohduck), for a lost rocket). **Ctrl+1**, **Ctrl+2** and **Ctrl+3** switch between them.
+- The window has four spaces: **Set up** (the design and the settings of the run), **Results** (the reports, with their charts and the [3D view](help:animation)), **Recover** ([OhDuck!](help:ohduck), for a lost rocket) and **Review** ([comparing a flight computer's log with the simulation](help:review)). **Ctrl+1**, **Ctrl+2**, **Ctrl+3** and **Ctrl+5** switch between them.
 - The strip at the top shows the design, its motors and static margin, the launch site and the weather. Click the site or the weather to change it.
 - The menu bar: *File*, *View*, *Run* and *Help*.
 - Press **F1** at any time for the help page about the part of the window you are in.

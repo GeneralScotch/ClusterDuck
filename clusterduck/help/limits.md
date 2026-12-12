@@ -3,7 +3,7 @@
 ## Safety
 
 - ClusterDuck estimates and compares flights. **It cannot show that a rocket is safe to fly**, and it is not a safety certification or a substitute for a range safety review or flight testing.
-- Its results have been checked against OpenRocket, not against real flight data, and some known issues are still open (see `docs/STRESS_TEST_FINDINGS.md` in the ClusterDuck folder).
+- Its results have been checked against OpenRocket, and its readers of flight computers' logs against real files, but its simulations have not been compared with real flights of rockets of your own. The [Review](help:review) space is how to do that for yours. Some known issues are still open (see `docs/STRESS_TEST_FINDINGS.md` in the ClusterDuck folder).
 - You are responsible for every flight decision. Follow your national rules and safety codes (in the UK, the UKRA Safety Code and the CAA's rules; in the US, the NAR or Tripoli safety codes) and your range safety officer.
 - ClusterDuck comes with no warranty, as set out in its MIT licence; its authors are not liable for any harm or damage from its use.
 
