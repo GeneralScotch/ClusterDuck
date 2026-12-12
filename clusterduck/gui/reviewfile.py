@@ -9,6 +9,8 @@ A review file (.cdreview) is a zip, as a simulation file (.cdsim) is. It holds
     simulation.cdsim  what the log was compared with, when that was the Set up tab or a saved
                     simulation, so that the review opens on another computer; a report is too
                     big to carry, so only where it was is kept
+    search/         the comparison with an OhDuck search as it was flown (reviewsearch.py), since
+                    the search itself is not kept
 
 Opening one unpacks the log (and the simulation) into a folder of its own and says where.
 """
@@ -21,6 +23,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 
+from .. import reviewsearch
 from . import jobs, saved
 
 EXT = ".cdreview"
@@ -30,7 +33,7 @@ VERSION = 1
 LARGEST = 600 * 1024 * 1024                   # bytes: a log bigger than this is not a log
 _INSIDE = "review.json"
 _SIMULATION = "simulation.cdsim"
-SOURCES = 4                                   # compare.source: nothing, Set up, a simulation, a report
+SOURCES = 5                                   # compare.source: as review_tab.SOURCES
 
 
 @dataclass
@@ -42,16 +45,20 @@ class Review:
     compare: dict = field(default_factory=dict)
     simulation: str | None = None  # the unpacked simulation it was compared with
     report: str | None = None      # where the report it was compared with was
+    search: str | None = None      # the folder of the unpacked comparison with a search
+    ranking: dict | None = None    # the failures ranked against the log (Ranking.to_dict)
     notes: list = field(default_factory=list)
 
 
 def write(path, log_path, flight=0, mapping=None, events=None, compare=None, simulation=None,
-          report=None):
-    """Save a review. log_path is the log's file, simulation the .cdsim to carry with it."""
+          report=None, search=None, ranking=None):
+    """Save a review. log_path is the log's file, simulation the .cdsim to carry with it, search
+    the folder reviewsearch.save_flight() wrote."""
     name = saved._safe(os.path.basename(log_path), "log")
     document = {"clusterduck": "review", "version": VERSION, "log": name, "flight": int(flight),
                 "mapping": mapping, "events": events, "compare": dict(compare or {}),
-                "simulation": bool(simulation), "report": report}
+                "simulation": bool(simulation), "report": report,
+                "search": bool(search), "ranking": ranking}
     part = path + ".part"       # so that a failure leaves no half-written review
     try:
         with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as bundle:
@@ -59,6 +66,9 @@ def write(path, log_path, flight=0, mapping=None, events=None, compare=None, sim
             bundle.write(log_path, f"log/{name}")
             if simulation:
                 bundle.write(simulation, _SIMULATION)
+            if search:
+                for member in reviewsearch.FILES:
+                    bundle.write(os.path.join(search, member), f"search/{member}")
         os.replace(part, path)
     finally:
         if os.path.exists(part):
@@ -95,6 +105,8 @@ def read(path, parent=None):
         with zipfile.ZipFile(path) as bundle:
             members = {info.filename: info for info in bundle.infolist()}
             wanted = [f"log/{log}"] + ([_SIMULATION] if document.get("simulation") else [])
+            if document.get("search"):
+                wanted += [f"search/{member}" for member in reviewsearch.FILES]
             for member in wanted:
                 if member not in members:
                     raise ValueError(f"{name} is incomplete: the file {member} is not in it")
@@ -124,5 +136,7 @@ def read(path, parent=None):
         events=document["events"] if isinstance(document.get("events"), dict) else None,
         compare=cleaned,
         simulation=(os.path.join(folder, _SIMULATION) if document.get("simulation") else None),
-        report=document["report"] if isinstance(document.get("report"), str) else None)
+        report=document["report"] if isinstance(document.get("report"), str) else None,
+        search=os.path.join(folder, "search") if document.get("search") else None,
+        ranking=document["ranking"] if isinstance(document.get("ranking"), dict) else None)
     return review

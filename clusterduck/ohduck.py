@@ -526,6 +526,23 @@ def cases(vehicle):
 
 # --- the wind fallback --------------------------------------------------------------------
 
+def fly_cases(vehicle, settings, cases, each, ground=None, bias=None, progress=None):
+    """A record for each case, of its run with no scatter and then each random ones, all flown
+    together so that they cost little more than the largest. The cases share their random draws,
+    so that they differ by what failed and not by luck."""
+    s = search_settings(settings, each, ground)
+    parts = [draw(vehicle, s, case.marks, case.fall, 1) for case in cases]
+    if bias:
+        for inputs in parts:
+            apply_bias(inputs, bias)
+    inputs = _join(parts)
+    record = fly(vehicle, replace(s, runs=len(inputs.lit) - 1, batch=SEARCH_BATCH), inputs,
+                 progress)
+    block = each + 1
+    return [Record(record.bodies, {k: v[i * block:(i + 1) * block] for k, v in record.data.items()})
+            for i in range(len(cases))]
+
+
 def aloft_factor(apogee):
     """How much stronger than at 10 m the wind is on average up to apogee, with the usual growth
     of wind with height (the one-seventh power law, up to 500 m)."""

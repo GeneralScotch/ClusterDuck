@@ -19,7 +19,7 @@ sensor:
     sat01 ... sat32
 
 'altitude' appears twice: barometric before 'height', GPS after 'longitude'. Values are metric:
-m, m/s, m/s², hPa, °C, V, degrees per second, gauss, degrees. Time is in s from when the
+m, m/s, m/s², Pa or hPa (see _pressure_unit), °C, V, degrees per second, gauss, degrees. Time is in s from when the
 computer saw boost, so the pad comes before 0.
 """
 
@@ -38,7 +38,6 @@ FIRST = ("version", "serial", "flight")
 # column -> (channel, unit)
 _SIMPLE = {
     "acceleration": ("accel", "m/s2"),
-    "pressure": ("pressure", "hpa"),
     "height": ("altitude", "m"),
     "speed": ("velocity", "m/s"),
     "temperature": ("temperature", "c"),
@@ -95,6 +94,14 @@ def _start_time(table, index, t, locked):
     return None
 
 
+def _pressure_unit(values):
+    """The exporter's code was read as giving hPa, but real exports (two EasyMinis and a
+    TeleMetrum) hold Pa. The two cannot be confused: air is at most some 1100 hPa, and no log
+    stays where it is under 2000 Pa, some 26 km up."""
+    finite = values[np.isfinite(values)]
+    return "pa" if finite.size and float(np.max(finite)) > 2000.0 else "hpa"
+
+
 def read(table, source=""):
     """The log in an AltosUI CSV export (one per flight number in it)."""
     names = _names(table)
@@ -114,6 +121,10 @@ def read(table, source=""):
             used.add(index[name])
     if "pyro_battery" in data:
         extra["pyro_battery"] = data.pop("pyro_battery")
+    if "pressure" in index:
+        values = table.numbers(index["pressure"])
+        data["pressure"] = to_si(values, _pressure_unit(values))
+        used.add(index["pressure"])
     # the barometric altitude is the 'altitude' before 'height'; the GPS one follows 'longitude'
     for i, name in enumerate(names):
         if name != "altitude":

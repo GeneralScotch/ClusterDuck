@@ -19,8 +19,8 @@ from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
-from .. import flightlog, helptext, review
-from ..flightlog import LogError, NeedsMapping, animate
+from .. import flightlog, helptext, review, reviewsearch
+from ..flightlog import LogError, NeedsMapping, animate, computers
 from ..flightlog.eventset import EventSet
 from ..flightlog.generic import Mapping
 from ..flightlog.events import KINDS
@@ -34,13 +34,21 @@ from .theme import M, S, XS, px
 from .tooltip import attach
 from .widgets import Table
 
-FILE_TYPES = (("Flight logs", "*.csv *.txt *.tsv *.log *.dat"), ("All files", "*.*"))
+FILE_TYPES = (("Flight logs", "*.csv *.txt *.tsv *.log *.dat *.pf2 *.pfa *.fbb"),
+              ("All files", "*.*"))
 COLUMNS = ("Event", "Time (s)", "Height (m)", "Found by", "Sim (s)")
 WIDTHS = (150, 62, 72, 112, 62)
 DROP_HINT = ("Open the log a flight computer wrote (a CSV from its own software), or drag it "
              "here.")
 FOUND_BY = {"computer": "the computer", "found": "the data", "hand": "you"}
-SOURCES = ("Nothing", "The design in Set up", "A saved simulation…", "A finished report…")
+SOURCES = ("Nothing", "The design in Set up", "A saved simulation…", "A finished report…",
+           "The OhDuck search")
+SEARCH = SOURCES.index("The OhDuck search")
+NO_SEARCH = ("There is no search set up in OhDuck: go to Recover: OhDuck! and use your design "
+             "or open a search pack.")
+RANK_HINT = ("Which of the ways the search knows of going wrong would give what this log shows? "
+             "Set up a search in Recover: OhDuck!, open the log, and press the button.")
+FLY_TEXT, RANK_TEXT = "Fly again", "Which failure fits?"
 SIMULATION_TYPES = (("Saved simulations", "*.cdsim"), ("All files", "*.*"))
 REPORT_TYPES = (("Reports", "report.html *.html"), ("All files", "*.*"))
 REVIEW_TYPES = (("Reviews", f"*{reviewfile.EXT}"), ("All files", "*.*"))
@@ -64,7 +72,12 @@ class ReviewTab(ttk.Frame):
         self.pairing = None
         self.selected = self.selected_sim = None
         self.flight = None        # the review.SimFlight compared with
-        self.task = None          # a simulation being flown
+        self.task = None          # a simulation being flown, or failures being ranked
+        self.ranking = None       # reviewsearch.Ranking of the log
+        self._task_done = self._task_button = None
+        self._search_key = self._rank_key = None      # the search as it was when flown
+        self._pending_key = None
+        self._rank_columns = None
         self.logged_series = None
         self.compare_rows, self.estimates = [], []
         self._source_index = 0
@@ -95,6 +108,15 @@ class ReviewTab(ttk.Frame):
         self.flights = ttk.Combobox(bar, state="readonly", width=34)
         self.flights.bind("<<ComboboxSelected>>", self._flight_picked)
         attach(helptext.SETTINGS["review_flights"], self.flights)
+        self.read_as_box = ttk.Frame(bar)       # shown once a log is open
+        ttk.Label(self.read_as_box, text="Read as").pack(side="left")
+        self._computers = [c.key for c in computers.COMPUTERS] + [computers.OTHER]
+        self.read_as = ttk.Combobox(self.read_as_box, state="readonly", width=40,
+                                    height=len(self._computers),
+                                    values=[computers.name_of(k) for k in self._computers])
+        self.read_as.pack(side="left", padx=(px(self, XS), 0))
+        self.read_as.bind("<<ComboboxSelected>>", self._computer_picked)
+        attach(helptext.SETTINGS["review_computer"], self.read_as)
 
         self._build_source_bar()
         self.pages = ttk.Notebook(self)
@@ -104,6 +126,9 @@ class ReviewTab(ttk.Frame):
         compare = ttk.Frame(self.pages, padding=px(self, XS))
         self.pages.add(compare, text="  Compare  ")
         self._build_compare(compare)
+        fits = ttk.Frame(self.pages, padding=px(self, XS))
+        self.pages.add(fits, text="  Which failure?  ")
+        self._build_ranking(fits)
         body.columnconfigure(0, weight=3)
         body.columnconfigure(1, weight=2, minsize=px(self, 340))
         body.rowconfigure(0, weight=1)
@@ -203,7 +228,7 @@ class ReviewTab(ttk.Frame):
         self.launch = tk.StringVar()
         self.launch_entry = ttk.Entry(bar, textvariable=self.launch, width=16)
         self.launch_entry.pack(side="left", padx=(px(self, XS), 0))
-        self.fly_button = ttk.Button(bar, text="Fly again", command=self.fly)
+        self.fly_button = ttk.Button(bar, text=FLY_TEXT, command=self.fly)
         self.fly_button.pack(side="left", padx=(px(self, M), 0))
         self.replay_button = ttk.Button(bar, text="3D replay", command=self.replay_3d)
         self.replay_button.pack(side="left", padx=(px(self, XS), 0))
@@ -222,6 +247,28 @@ class ReviewTab(ttk.Frame):
         self.fly_button.state(["disabled"])
         self.replay_button.state(["disabled"])
         self.gyros.state(["disabled"])
+
+    def _build_ranking(self, page):
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+        top = ttk.Frame(page)
+        top.grid(row=0, column=0, sticky="ew")
+        self.rank_button = ttk.Button(top, text=RANK_TEXT, command=self.rank)
+        self.rank_button.pack(side="left")
+        attach(helptext.SETTINGS["review_rank"], self.rank_button)
+        self.rank_note = ttk.Label(top, text="", style="Muted.TLabel")
+        self.rank_note.pack(side="left", padx=(px(self, M), 0))
+        self.ranks = Table(page, height=8, horizontal=True)
+        self.ranks.grid(row=1, column=0, sticky="nsew", pady=(px(self, S), 0))
+        self.rank_text = tk.Text(page, height=8, width=60, wrap="word", relief="flat",
+                                 highlightthickness=1, padx=px(self, 6), pady=px(self, 4),
+                                 cursor="arrow", font="TkDefaultFont")
+        theme.paint(self.rank_text, background="surface", foreground="text",
+                    highlightbackground="border", highlightcolor="border")
+        self.rank_text.tag_configure("muted", foreground=theme.color(self, "muted"))
+        self.rank_text.tag_configure("head", font="TkHeadingFont")
+        self.rank_text.grid(row=2, column=0, sticky="ew", pady=(px(self, S), 0))
+        self.rank_button.state(["disabled"])
 
     def _build_compare(self, page):
         page.columnconfigure(0, weight=3)
@@ -295,15 +342,7 @@ class ReviewTab(ttk.Frame):
         try:
             logs = flightlog.load(path, mapping=mapping)
         except NeedsMapping as exc:
-            table, guess = exc.guess
-            dialog = MappingDialog(self, table, guess, str(exc))
-            dialog.grab_set()
-            self.wait_window(dialog)
-            if dialog.result is None:
-                return False
-            if dialog.remember.get():
-                flightlog.remember(table, dialog.result)
-            return self.load_path(path, dialog.result)
+            return self._ask_columns(path, *exc.guess, str(exc))
         except LogError as exc:
             messagebox.showerror("Flight log", str(exc), parent=self)
             return False
@@ -311,6 +350,56 @@ class ReviewTab(ttk.Frame):
         self._fill_flights()
         self.show_log(logs[0])
         return True
+
+    def _ask_columns(self, path, table, guess, why):
+        """Ask which computer and columns it is, and read the log so. False if it was not."""
+        dialog = MappingDialog(self, table, guess, why)
+        dialog.grab_set()
+        self.wait_window(dialog)
+        if dialog.result is None:
+            return False
+        if dialog.remember.get():
+            flightlog.remember(table, dialog.result)
+        return self.load_path(path, dialog.result)
+
+    def _computer_picked(self, event=None):
+        """Read the open log as another computer's: as the file says by itself if that is the one
+        picked, else with that computer's columns, shown first to be checked."""
+        key = self._computers[self.read_as.current()]
+        if key == self.log.meta.get("computer"):
+            self._show_computer()
+            return
+        eset = self.events
+        if (eset.edits or eset.hand or eset.offset or eset.manual) and not messagebox.askyesno(
+                "Read as another computer", "The events are found again when the log is read as "
+                "another computer's, and your changes to them are lost. Go on?", parent=self):
+            self._show_computer()
+            return
+        try:
+            table = flightlog.table_of(self.path)
+            if computers.recognise(table) == key:
+                flightlog.forget(table)
+                self.load_path(self.path)
+            else:
+                self._ask_columns(self.path, table, computers.fill(key, table),
+                                  f"to read this log as {computers.name_of(key)}, check which "
+                                  "column is which")
+        except LogError as exc:
+            messagebox.showerror("Flight log", str(exc), parent=self)
+        self._show_computer()
+
+    def _show_computer(self):
+        """Which computer the log was read as, and whether the file said so itself."""
+        meta = self.log.meta
+        how = "recognised" if meta.get("recognised") else "chosen"
+        key = meta.get("computer", computers.OTHER)
+        if key == computers.OTHER:
+            name = self.log.device or "Unknown computer"
+            self.read_as.set(f"{name} (from its headings)")
+        else:
+            self.read_as.set(f"{computers.name_of(key)} ({how})")
+        self.read_as.selection_clear()
+        self.read_as_box.pack(side="left", padx=(px(self, M), 0))
 
     def _fill_flights(self):
         if len(self.logs) < 2:
@@ -335,6 +424,8 @@ class ReviewTab(ttk.Frame):
         self.selected = self.selected_sim = None
         self.offset.set("0.00")
         self.title.configure(text=os.path.basename(self.path))
+        self.ranking = self._rank_key = None
+        self._show_computer()
         when = review_source.launch_time(log, self.events.zero())
         self.launch.set(when)
         self.weather.set(review_source.LAUNCH_DAY if when else review_source.AS_SET_UP)
@@ -556,9 +647,14 @@ class ReviewTab(ttk.Frame):
         self._source_title = None
         if index == 0:
             self._source_index = 0
+            self._source_state()
             self._clear_flight()
             self._say("")
             self.fly_button.state(["disabled"])
+            return
+        if index == SEARCH and self._live_search() is None:
+            messagebox.showinfo("No search", NO_SEARCH, parent=self)
+            self.source.current(self._source_index)
             return
         if index == 1 and not self._design_ready():
             messagebox.showinfo("No design", "Import a design that loads without errors in the "
@@ -574,7 +670,24 @@ class ReviewTab(ttk.Frame):
                 return
             self.source_path = path
         self._source_index = index
+        self._source_state()
         self.fly()
+
+    def _source_state(self):
+        """A search brings its own weather and launch time."""
+        state = ["disabled"] if self._source_index == SEARCH else ["!disabled"]
+        self.weather.state(state)
+        self.launch_entry.state(state)
+
+    def _live_search(self):
+        """The search set up in OhDuck, or None."""
+        tab = getattr(self.app, "ohduck", None)
+        search = None if tab is None else tab.search
+        return None if search is None or search.timeline is None else search
+
+    @staticmethod
+    def _key_of(search):
+        return None if search is None else (id(search), search.seen_key())
 
     def _say(self, text, error=False):
         self.status.configure(text=text, style="Error.TLabel" if error else "Muted.TLabel")
@@ -582,6 +695,16 @@ class ReviewTab(ttk.Frame):
     def _work(self, index, scratch, weather, when, site):
         """The work of flying the simulation chosen, and what to call it while it goes on."""
         path = self.source_path
+        if index == SEARCH:
+            live = self._live_search()
+            if live is None:
+                raise ValueError(NO_SEARCH)
+            search, self._pending_key = self.app.ohduck.search_to_review(), self._key_of(live)
+
+            def work(progress, say):
+                return reviewsearch.flight_of_search(search, progress, _fraction(progress), say)
+
+            return work, "Flying the run that fits best"
         if index == 3:
             return (lambda progress, say: review.fly_report(path, say, _fraction(progress)),
                     "Flying the report's nominal run")
@@ -637,9 +760,31 @@ class ReviewTab(ttk.Frame):
         except (ValueError, OSError) as exc:
             self._say(jobs.friendly(str(exc)), error=True)
             return
+        self._start_task(label, work, self._finished, self.fly_button)
+
+    def rank(self):
+        """Hold every failure the search knows of against the log (or stop doing it)."""
+        if self.task is not None:
+            self.task.cancelled = True
+            self._say("Stopping…")
+            return
+        live, logged = self._live_search(), self.logged_series
+        if live is None or logged is None:
+            return
+        search, self._pending_key = self.app.ohduck.search_to_review(), self._key_of(live)
+
+        def work(progress, say):
+            return reviewsearch.rank(search, logged, progress, say)
+
+        self._start_task("Ranking the failures", work, self._ranked, self.rank_button)
+
+    def _start_task(self, label, work, done, button):
         self.task = Task(label, work)
-        self.fly_button.configure(text="Cancel")
-        self.fly_button.state(["!disabled"])
+        self._task_done, self._task_button = done, button
+        button.configure(text="Cancel")
+        button.state(["!disabled"])
+        other = self.rank_button if button is self.fly_button else self.fly_button
+        other.state(["disabled"])
         self._poll_task()
 
     def _poll_task(self):
@@ -656,20 +801,107 @@ class ReviewTab(ttk.Frame):
             self._polling = self.after(150, self._poll_task)
             return
         self.task = self._polling = None
-        self.fly_button.configure(text="Fly again")
+        self.fly_button.configure(text=FLY_TEXT)
+        self.rank_button.configure(text=RANK_TEXT)
+        self.fly_button.state(["!disabled" if self._source_index else "disabled"])
         if outcome == "done":
-            self._finished(value)
+            self._task_done(value)
         elif outcome == "cancelled":
             self._say("Stopped: the simulation was not flown.")
         else:
             self._say(value, error=True)
+        self._set_rank_button()
 
     def _finished(self, flight):
         self.flight = flight
-        title = f"{flight.title} (nominal run)"
+        searched = flight.origin == reviewsearch.ORIGIN
+        if searched:
+            self._search_key = self._pending_key
+        title = f"{flight.title} ({'best matching run' if searched else 'nominal run'})"
         self._say(" · ".join([f"Compared with {title}", *flight.notes]))
         self.set_simulated(flight.events, title, (flight.series.t, flight.series.altitude))
         self.pages.select(1)
+
+    def _ranked(self, ranking):
+        self.ranking, self._rank_key = ranking, self._pending_key
+        self._fill_ranking()
+        self._say("The failures are ranked against the log.")
+        self.pages.select(2)
+
+    def _set_rank_button(self):
+        if self.task is not None:
+            return
+        logged = self.logged_series
+        ready = (logged is not None and logged.has("altitude")
+                 and self._live_search() is not None)
+        self.rank_button.state(["!disabled" if ready else "disabled"])
+        self.rank_note.configure(text=self._rank_stale())
+
+    def _rank_stale(self):
+        """Why the failures ranked may no longer hold, or ''."""
+        if self.ranking is None or self.logged_series is None:
+            return ""
+        now = {r.kind: r.value for r in reviewsearch.readings_of_log(self.logged_series)[0]}
+        then = {r["kind"]: r["value"] for r in self.ranking.readings}
+        if now.keys() != then.keys() or any(
+                kind != "found" and abs(now[kind] - then[kind]) > 0.05 for kind in now):
+            return "The log's events have changed since: press the button to rank again."
+        live = self._live_search()
+        if self._rank_key is None:
+            return "Ranked when the review was saved."
+        if self._key_of(live) != self._rank_key:
+            return "The search has changed since: press the button to rank again."
+        return ""
+
+    def shown(self):
+        """The tab has been brought to the front: OhDuck may have moved on."""
+        self._set_rank_button()
+        flight = self.flight
+        if self.task is not None or flight is None or flight.origin != reviewsearch.ORIGIN:
+            return
+        live = self._live_search()
+        if live is None:
+            self._say("No search is set up in OhDuck now: this is the comparison flown before.")
+        elif self._search_key is None:
+            self._say("This comparison was saved with the review: Fly again compares with the "
+                      "search now in OhDuck.")
+        elif self._key_of(live) != self._search_key:
+            self._say("The search has changed since this comparison was flown: press Fly again to "
+                      "bring it up to date.")
+
+    def _fill_ranking(self):
+        box, ranking = self.rank_text, self.ranking
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        if ranking is None:
+            self.ranks.fill([])
+            box.insert("end", RANK_HINT, "muted")
+            box.configure(state="disabled")
+            return
+        kinds = [r["kind"] for r in ranking.readings]
+        columns = ("Failure", "Fit") + tuple(
+            f"{reviewsearch.READINGS[k][0]} ({reviewsearch.READINGS[k][1]})" for k in kinds)
+        if columns != self._rank_columns:
+            self.ranks.set_columns(columns, (300, 90) + (120,) * len(kinds))
+            self._rank_columns = columns
+
+        def text(kind, value):
+            return "—" if not np.isfinite(value) else f"{value:.{reviewsearch.READINGS[kind][2]}f}"
+
+        rows = [("Your log", "") + tuple("—" if r["kind"] == "found"
+                                         else text(r["kind"], r["value"])
+                                         for r in ranking.readings)]
+        for row in ranking.rows:
+            name = row.name + ("  (marked in OhDuck)" if row.marked else "")
+            rows.append((name, row.verdict)
+                        + tuple(text(k, row.values.get(k, np.nan)) for k in kinds))
+        self.ranks.fill(rows)
+        box.insert("end", ranking.summary + "\n", "head")
+        for note in ranking.notes:
+            box.insert("end", f"•  {note}\n", "muted")
+        box.insert("end", "•  Each number is what a case's runs usually give. Fit compares the "
+                          "cases with one another; it is not the chance of a failure.\n", "muted")
+        box.configure(state="disabled")
 
     def _clear_flight(self):
         self.flight = None
@@ -689,7 +921,8 @@ class ReviewTab(ttk.Frame):
         self.compare_rows, self.estimates = [], []
         if logged is not None and sim is not None:
             self.compare_rows = review.compare(logged, sim, self.pairing, flight.spread)
-            self.estimates = review.estimate_corrections(logged, sim)
+            if not sim.begins:
+                self.estimates = review.estimate_corrections(logged, sim)
         self.chart.show(logged, sim, CHARTS[self.chart_kind.current()][0],
                         "Open a flight log, then choose what to compare it with."
                         if logged is None else "Choose what to compare the flight with.")
@@ -702,6 +935,8 @@ class ReviewTab(ttk.Frame):
         self.replay_button.state(["!disabled" if can else "disabled"])
         has = self.log is not None and all(self.log.has(name) for name in GYRO_CHANNELS)
         self.gyros.state(["!disabled" if has else "disabled"])
+        self._fill_ranking()
+        self._set_rank_button()
 
     def _fill_numbers(self, percentiles):
         columns = MEASURES if percentiles else MEASURES[:-1]
@@ -745,7 +980,11 @@ class ReviewTab(ttk.Frame):
                 box.insert("end", "\nNotes\n", "head")
                 for note in notes:
                     box.insert("end", f"•  {note}\n", "muted")
-            if self.flight.origin != "report":
+            if self.flight.origin == reviewsearch.ORIGIN:
+                box.insert("end", "\nThis is the run of the OhDuck search that fits best what you "
+                                  "marked and saw. The percentiles place the log among all its "
+                                  "runs.\n", "muted")
+            elif self.flight.origin != "report":
                 box.insert("end", "\nThis is the nominal run: nothing is scattered, so no "
                                   "spread is shown. Compare with a report to see how usual "
                                   "the flight was.\n", "muted")
@@ -761,7 +1000,8 @@ class ReviewTab(ttk.Frame):
         if not path:
             return
         try:
-            review.write_csv(path, self.compare_rows, "Flight log", self.flight.series.name)
+            runs = "search" if self.flight.origin == reviewsearch.ORIGIN else "report"
+            review.write_csv(path, self.compare_rows, "Flight log", self.flight.series.name, runs)
         except OSError as exc:
             messagebox.showerror("Save the comparison", str(exc), parent=self)
 
@@ -823,6 +1063,7 @@ class ReviewTab(ttk.Frame):
             if not path:
                 return False
         temp, simulation, report, source = None, None, None, self._source_index
+        kept = None
         try:
             if source == 1:         # the Set up tab: carried as a simulation of its own
                 design = self.app.design
@@ -838,7 +1079,11 @@ class ReviewTab(ttk.Frame):
                 simulation = self.source_path
             elif source == 3 and self.source_path:
                 report = self.source_path
-            if simulation is None and report is None:
+            elif (source == SEARCH and self.flight is not None
+                    and self.flight.origin == reviewsearch.ORIGIN):
+                kept = tempfile.mkdtemp(prefix="clusterduck-review-")
+                reviewsearch.save_flight(kept, self.flight)
+            if simulation is None and report is None and kept is None:
                 source = 0
             compare = {"source": source, "weather": self.weather.get(),
                        "launch": self.launch.get().strip(),
@@ -846,13 +1091,16 @@ class ReviewTab(ttk.Frame):
                        "chart": CHARTS[self.chart_kind.current()][0]}
             reviewfile.write(path, self.path, self.logs.index(self.log),
                              self.log.meta.get("mapping_json"), self.events.to_json(), compare,
-                             simulation, report)
+                             simulation, report, kept,
+                             None if self.ranking is None else self.ranking.to_dict())
         except (OSError, ValueError) as exc:
             messagebox.showerror("Save the review", str(exc), parent=self)
             return False
         finally:
             if temp and os.path.exists(temp):
                 os.remove(temp)
+            if kept:
+                shutil.rmtree(kept, ignore_errors=True)
         self._say(f"Review saved as {path}")
         return True
 
@@ -901,6 +1149,32 @@ class ReviewTab(ttk.Frame):
                 box.current(keys.index(compare[key]))
         self.refresh()
         source = compare.get("source", 0)
+        if source != SEARCH and self._source_index == SEARCH:
+            self._source_index = 0      # the last review's search is not this one's
+            self.source.current(0)
+            self._clear_flight()
+        if review.search:
+            try:
+                flight = reviewsearch.load_flight(review.search)
+            except (ValueError, OSError) as exc:
+                notes.append(jobs.friendly(str(exc)))
+            else:
+                self.source.current(SEARCH)
+                self._source_index, self.source_path, self._search_key = SEARCH, "", None
+                self._pending_key = None
+                self.fly_button.configure(text=FLY_TEXT)
+                self.fly_button.state(["!disabled"])
+                self._finished(flight)
+        if review.ranking:
+            try:
+                self.ranking = reviewsearch.Ranking.from_dict(review.ranking)
+            except ValueError as exc:
+                notes.append(str(exc))
+            else:
+                self._rank_key = None
+                self._fill_ranking()
+        self._source_state()
+        self._set_rank_button()
         if review.simulation:
             self._start_source(2, review.simulation, "the simulation saved with the review")
         elif source == 3 and review.report:
@@ -930,7 +1204,7 @@ class ReviewTab(ttk.Frame):
     # --- the window around it -------------------------------------------------------------
 
     def theme_changed(self):
-        for box in (self.about, self.suggest):
+        for box in (self.about, self.suggest, self.rank_text):
             box.tag_configure("muted", foreground=theme.color(self, "muted"))
 
 

@@ -773,6 +773,14 @@ class OhDuckTab(ttk.Frame):
         else:
             self._changed()
 
+    def search_to_review(self):
+        """A copy of the search set up here for the Review tab to fly in its own thread. Its
+        runs are left out if they are not those of what is marked now."""
+        copy = self.search.snapshot()
+        if self._flown != copy.flight_key():
+            copy.record = None
+        return copy
+
     # --- flying what is marked -------------------------------------------------------
 
     def _changed(self):

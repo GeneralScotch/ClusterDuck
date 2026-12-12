@@ -6,7 +6,7 @@ where a heading gives no unit, and says how sure it is of each choice. What it c
 is for the person to choose in the column-mapping dialog; a Mapping says what was chosen, and
 is remembered for logs with the same headings (Store), so the next one maps itself.
 
-The makers named in MAKERS are recognised by name and read here, with the units the maker
+The makers listed in computers.py are recognised by name and read here, with the units the maker
 uses when a heading does not say. Those with real files to check against have readers of their
 own (vendors.py); for the rest the log says it is "not yet checked".
 """
@@ -34,27 +34,6 @@ KINDS = {
     "latitude": None, "longitude": None, "gps_altitude": "length", "gps_sats": None,
     "battery": "voltage", "state": None,
 }
-# the makers recognised by name in a log's notes or headings: (name, words that mark it, units
-# their software writes when a heading gives none)
-_IMPERIAL = {"length": "ft", "speed": "ft/s", "accel": "g", "temperature": "f"}
-MAKERS = (
-    ("PerfectFlite (Horizon export)", ("falt", "fveloc"),
-     {"length": "ft", "speed": "ft/s", "certain": ("length", "speed")}),
-    ("Altimeter Cloud Mercury", ("air_brake_percent", "apogee_prediction"),
-     {"rate": "deg/s", "angle": "deg", "certain": ("rate", "angle")}),
-    ("Featherweight Blue Raven", ("blue raven",), _IMPERIAL),
-    ("Featherweight Raven", ("raven", "featherweight"), _IMPERIAL),
-    ("Eggtimer", ("eggtimer", "quantum", "proton", "quasar"), {"length": "ft", "speed": "ft/s"}),
-    ("PerfectFlite", ("perfectflite", "stratologger", "pnut", "firefly"), {"length": "ft",
-                                                                         "speed": "ft/s"}),
-    ("Missile Works RRC3", ("rrc3", "missile works", "missileworks", "mdacs"),
-     {"length": "ft", "speed": "ft/s"}),
-    ("Entacore AIM", ("entacore", "aim usb", "aim xtra", "aim 3"), {"length": "m",
-                                                                     "speed": "m/s"}),
-    ("Jolly Logic", ("jolly logic", "altimeterthree", "altimeter three", "altimetertwo",
-                     "altimeter two"), {"length": "ft", "speed": "ft/s"}),
-)
-
 # heading words -> channel, tried in order; the first that matches wins
 _RULES = (
     ("time", r"^(t|time|times|timestamp|elapsed|elapsed time|flight time|seconds|secs?|ms|"
@@ -102,16 +81,18 @@ class Mapping:
     rate: float | None = None
     device: str = ""
     pyros: dict = field(default_factory=dict)    # pyro channel name -> column
+    computer: str = ""          # the key in computers.py whose log it is ("other": not listed)
 
     def to_json(self):
         return {"columns": {k: asdict(v) for k, v in self.columns.items()}, "rate": self.rate,
-                "device": self.device, "pyros": self.pyros}
+                "device": self.device, "pyros": self.pyros, "computer": self.computer}
 
     @classmethod
     def from_json(cls, stored):
         return cls(columns={k: Choice(**v) for k, v in stored.get("columns", {}).items()},
                    rate=stored.get("rate"), device=stored.get("device", ""),
-                   pyros={k: int(v) for k, v in stored.get("pyros", {}).items()})
+                   pyros={k: int(v) for k, v in stored.get("pyros", {}).items()},
+                   computer=str(stored.get("computer") or ""))
 
     @property
     def complete(self):
@@ -129,11 +110,9 @@ class Mapping:
 
 def maker(table):
     """(name, default units) of the maker the log names, or ('', {})."""
-    text = " ".join(table.preamble + table.header).lower()
-    for name, words, defaults in MAKERS:
-        if any(word in text for word in words):
-            return name, defaults
-    return "", {}
+    from . import computers      # it builds on this module
+    found = computers.named(table)
+    return (found.name, found.defaults) if found else ("", {})
 
 
 def _norm(name):
@@ -203,9 +182,10 @@ def _carried_unit(table, column):
     return key_of(next(iter(found))) if len(found) == 1 else None
 
 
-def guess(table):
-    """A Mapping worked out from the table's headings and numbers."""
-    device, defaults = maker(table)
+def guess(table, made_by=None):
+    """A Mapping worked out from the table's headings and numbers. made_by: the (name, default
+    units) of the computer it is from, if that is known; else it is looked for in the file."""
+    device, defaults = maker(table) if made_by is None else made_by
     mapping = Mapping(device=device)
     taken = set()
     for i, heading in enumerate(table.header):
@@ -344,6 +324,17 @@ class Store:
         stored[signature(table)] = mapping.to_json()
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(self.path, "w", encoding="utf-8") as handle:
+                json.dump(stored, handle, indent=1)
+        except OSError:
+            pass
+
+    def forget(self, table):
+        """Drop what was remembered for logs with these headings."""
+        stored = self._load()
+        if stored.pop(signature(table), None) is None:
+            return
+        try:
             with open(self.path, "w", encoding="utf-8") as handle:
                 json.dump(stored, handle, indent=1)
         except OSError:

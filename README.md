@@ -67,17 +67,20 @@ README covers the setup, the command line and the method.
 
 **Review** reads the log of a flight computer (press *Open flight log*, or drag the file
 onto it), finds the events of the flight in it, and compares it with a simulated flight:
-the design in Set up as it is, a saved simulation, or a finished report (which also says
-how usual the flight was among its Monte Carlo runs). F1 there has the full guide.
+the design in Set up as it is, a saved simulation, a finished report (which also says
+how usual the flight was among its Monte Carlo runs), or the search set up in
+[OhDuck](#ohduck-finding-a-lost-rocket). F1 there has the full guide.
 
 - **Computers.** Read as the maker's own software writes them, and checked against real
   files: Altus Metrum (AltosUI CSV), Featherweight (the Blue Raven app and Raven
   Interface Program CSVs, and the GPS tracker), PerfectFlite (the StratoLogger, SL100,
-  Pnut and Alt15K text exports), Entacore (AIM XTRA) and the Altimeter Cloud Mercury.
-  Any other table of numbers with a time column is read from its headings, with a
-  window to correct the columns. Eggtimer, Missile Works and Jolly Logic are
-  recognised by name only: no real file of theirs has been checked. Raw binary files
-  cannot be read: export the flight as CSV.
+  Pnut and Alt15K text exports), Eggtimer (the Quantum), Entacore (AIM XTRA),
+  the Altimeter Cloud Mercury and the Silicdyne Fluctus (black box `.fbb` files).
+  Also recognised, but not yet checked against a real file: the original Eggtimer and
+  the Proton, the Missile Works RRC3 and the Fluctus CSV export. The computer is worked
+  out from the file; *Read as* shows it and changes it. When it cannot be told, choose
+  it from a list, or say which column is which. Raw binary files cannot be read:
+  export the flight as CSV.
 - **Events.** Liftoff, burnout, ignition, ejection charge, apogee, parachute opening
   and landing, each saying whether the computer logged it or it was found from the
   data, and how sure that is. Drag, add, delete or pair any of them. Charges that fire
@@ -90,6 +93,11 @@ how usual the flight was among its Monte Carlo runs). F1 there has the full guid
   ghost beside it. The rocket's height and ground track are the log's; its nose follows
   the flight path, or the gyros where the log has them (the nose axis is found from the
   accelerometer, and how the rocket leaned is fitted to its path).
+- **The OhDuck search.** The log beside the run of the search that fits best what you
+  marked and saw, so a flight that went wrong can be compared too. **Which failure?**
+  holds every failure the search knows against the log (apogee, descent rates, when and
+  where it landed) and lists the best fits first, saying when the log cannot tell two
+  apart. The log never changes the search.
 - **Saving.** *File*, *Save review* keeps the log, your edits and the comparison in
   one `.cdreview` file, which opens on another computer.
 

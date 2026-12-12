@@ -195,6 +195,8 @@ class App(tk.Tk):
                 self.animation.refresh()
         elif space == str(self.ohduck):
             self.ohduck.refresh()
+        elif space == str(self.review):
+            self.review.shown()
 
     def help_topic(self):
         """The help page for what the user is looking at: the open window, else the part of the

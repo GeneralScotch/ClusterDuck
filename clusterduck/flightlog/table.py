@@ -94,22 +94,28 @@ def _numeric_line(parts, decimal_comma=False):
 
 def _layout(lines):
     """(delimiter, decimal comma) that splits the data lines into the steadiest number of
-    values."""
-    best, best_score = (",", False), -1.0
+    values; of two that do it as steadily, the one that makes more of the values numbers (in a
+    table with many whole numbers, decimal commas show in no other way). A first line such as
+    'sep=;', which some software writes for spreadsheets, settles the delimiter."""
+    said = re.match(r"\s*sep=([,;\t|])\s*$", lines[0]) if lines else None
+    best, best_score = (",", False), (-1.0, 0)
     singles = sum(_is_number(line) for line in lines)
-    for delimiter in (",", ";", "\t", " "):
-        for comma in ((False, True) if delimiter in (";", "\t", " ") else (False,)):
-            counts = [len(_split(line, delimiter)) for line in lines
-                      if _numeric_line(_split(line, delimiter), comma)]
+    for delimiter in (said.group(1),) if said else (",", ";", "\t", " "):
+        for comma in ((False, True) if delimiter != "," else (False,)):
+            split = [_split(line, delimiter) for line in lines]
+            counts = [len(parts) for parts in split if _numeric_line(parts, comma)]
             if not counts:
                 continue
             common = max(set(counts), key=counts.count)
             if common < 2:
                 continue
-            score = counts.count(common) * (1.0 + 0.01 * common)
+            steady = counts.count(common) * (1.0 + 0.01 * common)
+            if steady < best_score[0]:
+                continue
+            score = (steady, sum(_is_number(v, comma) for parts in split for v in parts))
             if score > best_score:
                 best, best_score = (delimiter, comma), score
-    if best_score < 0 and singles >= 10:     # one value to a line: a log of just the height
+    if best_score[0] < 0 and singles >= 10:  # one value to a line: a log of just the height
         return ",", False
     return best
 
@@ -125,6 +131,13 @@ def read_text(path):
             raw = handle.read()
     except OSError as exc:
         raise LogError(f"{os.path.basename(path)} could not be opened: {exc}") from exc
+    from . import computers, fluctus      # computers builds on this module
+    black_box = fluctus.lines(raw)        # a maker's own file that is read as it is
+    if black_box is not None:
+        return black_box
+    advice = computers.raw_file(path)
+    if advice:
+        raise LogError(advice)
     if b"\x00" in raw[:4096] and raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
         raise LogError(f"{os.path.basename(path)} is not a text file. Export the flight as CSV "
                        "from the flight computer's own software and open that.")

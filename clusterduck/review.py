@@ -62,6 +62,7 @@ class Series:
     notes: dict = field(default_factory=dict)   # curve -> how it was got, if not plainly
     saturated: bool = False           # the accelerometer reached the end of its range
     rail_length: float | None = None
+    begins: float = 0.0               # s: a simulation flown on from a GPS fix starts here
 
     def times(self, kind):
         return sorted(self.marks.get(kind, []))
@@ -233,10 +234,12 @@ class SimFlight:
     series: Series
     events: list                 # SimEvents, s after liftoff
     settings: object
-    spread: dict | None = None   # the report's runs: apogee, landing_time, landing_distance
+    spread: dict | None = None   # the runs of a report or search: apogee, landing_time,
+    #                              landing_distance, and a search's "weights" for each
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     vehicle: object = None       # what the 3D view draws the rocket from
+    source: object = None        # replay.Source of a search's design, for saving a review
 
 
 def _flight(title, origin, a, settings, spread=None, notes=None, vehicle=None):
@@ -291,11 +294,17 @@ def spread_of(saved):
     return {k: v[np.isfinite(v)] for k, v in out.items() if np.isfinite(v).any()}
 
 
-def percentile_of(value, samples):
-    """Where a value falls among samples, 0 to 100: the share of them below it."""
+def percentile_of(value, samples, weights=None):
+    """Where a value falls among samples, 0 to 100: the share of them below it, by weight where
+    the samples are not all as likely."""
     if samples is None or not len(samples) or not np.isfinite(value):
         return np.nan
-    return 100.0 * float(np.mean(np.asarray(samples) < value))
+    below = np.asarray(samples) < value
+    if weights is None:
+        return 100.0 * float(np.mean(below))
+    weights = np.asarray(weights, float)
+    total = float(weights.sum())
+    return 100.0 * float(weights[below].sum()) / total if total > 0 else np.nan
 
 
 # --- the comparison -------------------------------------------------------------------------------
@@ -474,13 +483,19 @@ def compare(logged, sim, pairing, spread=None):
                _thrust_ends(sim), "the burnout as the accelerometer sees it, found the same way "
                                   "for both")
     rows += [ends, speed, mach, peak, rail, half, last, far, way]
+    if sim.begins > 0:          # flown on from a GPS fix: it has no climb to hold against
+        for row in (rows[0], speed, mach, peak, rail, half, ends):
+            row.simulated = np.nan
+            row.note = f"the simulation starts from the GPS fix, {sim.begins:.0f} s after liftoff"
     if spread:
+        weights = spread.get("weights", {})
         for row, key, value in ((rows[0], "apogee", rows[0].logged),
                                 (far, "landing_distance", far.logged)):
-            row.percentile = percentile_of(value, spread.get(key))
+            row.percentile = percentile_of(value, spread.get(key), weights.get(key))
         for row in rows:
             if row.key == "event:landing:1":
-                row.percentile = percentile_of(row.logged, spread.get("landing_time"))
+                row.percentile = percentile_of(row.logged, spread.get("landing_time"),
+                                               weights.get("landing_time"))
     return [row for row in rows if np.isfinite(row.logged) or np.isfinite(row.simulated)]
 
 
@@ -578,12 +593,13 @@ def estimate_corrections(logged, sim):
 
 # --- saving the table -------------------------------------------------------------------------------------
 
-def write_csv(path, rows, logged_name="Flight log", simulated_name="Simulation"):
+def write_csv(path, rows, logged_name="Flight log", simulated_name="Simulation",
+              runs_of="report"):
     """The comparison as a CSV file."""
     with open(path, "w", newline="", encoding="utf-8") as handle:
         out = csv.writer(handle)
         out.writerow(["Measure", "Unit", logged_name, simulated_name, "Difference", "Difference %",
-                      "Percentile of the report's runs", "Note"])
+                      f"Percentile of the {runs_of}'s runs", "Note"])
         for row in rows:
             out.writerow([row.label, row.unit, row.text(row.logged), row.text(row.simulated),
                           row.text(row.diff) if not np.isnan(row.diff) else "",

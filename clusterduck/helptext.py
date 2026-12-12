@@ -234,6 +234,10 @@ SETTINGS = {
     # Review
     "review_open": "Choose the log a flight computer recorded. A CSV exported by the computer's own "
                    "software is read; for most, the columns are recognised by their headings.",
+    "review_computer": "The flight computer the log is read as. It is worked out from the file; "
+                       "if it is wrong or could not be told, choose the right one and its "
+                       "columns and units are filled in for you to check. 'Other / not listed' "
+                       "goes by the headings alone.",
     "review_flights": "The file holds more than one flight (or the computer restarted): choose which to look "
                       "at.",
     "review_trace": "Click the height curve to pick a moment, then add an event there.",
@@ -249,9 +253,10 @@ SETTINGS = {
                    "line below, then Pair.",
     "review_unpair": "Leave the logged event picked without a simulated partner.",
     "review_source": "What to compare the flight with: the design and settings in the Set up tab as they are "
-                     "now, a simulation saved from it (.cdsim), or a finished report. The nominal run is "
-                     "flown (nothing scattered); a report also gives the spread of its runs, to say how "
-                     "usual the flight was.",
+                     "now, a simulation saved from it (.cdsim), a finished report, or the search set up in "
+                     "Recover: OhDuck!. The first three fly the nominal run (nothing scattered); the "
+                     "search flies its run that fits best what you marked and saw. A report or a search "
+                     "also has the spread of its runs, to say how usual the flight was.",
     "review_replay": "Watch the flight in 3D with the simulated flight beside it as a pale ghost. The rocket "
                      "is placed from the log; the motors, parachutes and stages that have left follow the "
                      "simulation, timed by the events matched between the two.",
@@ -266,6 +271,9 @@ SETTINGS = {
                       "from the log's GPS if it has one). 'As set in Set up' uses the weather chosen in Set "
                       "up. Only the Set up tab and saved simulations use this.",
     "review_fly": "Fly the simulation again with these choices (or stop one that is flying).",
+    "review_rank": "Fly every way of going wrong that the OhDuck search knows, and what you have marked "
+                   "there, and list them by how well each gives what this log shows: apogee, how fast "
+                   "it fell, when and where it landed.",
     "review_chart": "What to draw. Point at a chart to read off both flights at that moment. The ground "
                     "track needs a log with GPS.",
     "review_save_table": "Save the table as a CSV file, to open in a spreadsheet.",

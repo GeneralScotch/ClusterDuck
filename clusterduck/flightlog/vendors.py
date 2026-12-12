@@ -167,7 +167,9 @@ def _perfectflite(table, name):
 
 def _alt15k(lines, name):
     """The Alt15K/WD: a few Key: value lines, then one altitude in feet a line. It does not say
-    how often it sampled, so the person is asked (and offered 20 a second)."""
+    how often it sampled, so the person is asked. It offers 10: a real flight
+    to 1319 ft peaks at its 107th sample, which is 10.7 s at 10 a second, about what coasting
+    that high takes, and an impossible 5.4 s at 20."""
     facts = _facts(lines)
     start = next((i for i, line in enumerate(lines) if line.strip().startswith("**!!Data")), None)
     if start is None:
@@ -184,7 +186,7 @@ def _alt15k(lines, name):
                   preamble=lines[:start + 1], delimiter=",", has_header=True)
     mapping = Mapping(columns={"altitude": Choice(0, "ft", 1.0, "the Alt15K writes feet above "
                                                   "the ground")},
-                      rate=20.0, device=lines[0].strip())
+                      rate=10.0, device=lines[0].strip(), computer="alt15k")
     mapping.columns["altitude"].sure = 0.9
     raise NeedsMapping(f"{name} does not say how often the Alt15K sampled: please check the "
                        "samples a second", (table, mapping))

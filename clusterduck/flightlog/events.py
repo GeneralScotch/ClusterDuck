@@ -46,6 +46,7 @@ NOISE_NEAR = 2.0         # (this many where the computer says a charge fired abo
 MIN_RATE = 6.0           # m/s: braking is looked for above this descent rate
 SHOCK = 3.0 * G          # m/s²: an opening shock this far from the pad reading
 MAX_OPENINGS = 3         # a drogue, a main and one more: more than that is swinging, not a canopy
+LATE_LANDED = 5.0       # s: a computer's landed state later than this is not the touchdown
 HOLD = 2.0               # s: a drop in the descent rate has to last this long to be a parachute
 REDUNDANT = 5.0          # s: charges fired this close together are one (an output is often
 #                          repeated for redundancy): only the first counts
@@ -485,10 +486,16 @@ def detect(log):
         if hi > lo:
             add("burnout:1", "burnout", sig.t[lo + int(np.argmax(speed[lo:hi]))], 0.4,
                 "the peak of the vertical speed: no acceleration was logged", number=1)
+    ended = 0
     for kind, when, name, own in states:
         said = "the computer's own record" if own else f"the computer entered its '{name}' state"
         if kind == "burnout":
-            add("burnout:1c", "burnout", when, 0.7, said, number=1, source="computer")
+            ended += 1
+            add(f"burnout:{ended}c", "burnout", when, 0.7, said, number=ended, source="computer")
+        elif kind == "ignition" and own:
+            if not any(e.kind == "ignition" and abs(e.time - when) < 1.5 for e in events):
+                add(f"ignition:own{round(when * 100)}", "ignition", when, 0.7, said, label=name,
+                    source="computer")
         elif kind == "apogee" and top is None:
             add("apogee", "apogee", when, 0.6, "the computer entered its drogue state (it "
                 "detects apogee a little after it happens)" if not own else said,
@@ -504,11 +511,15 @@ def detect(log):
     if top:
         add("apogee", "apogee", top[0], 0.95, "the top of the barometric height")
     down = _landing(sig, t_top, warnings) if top else None
-    if "landing" in from_computer:
-        when = next(t for k, t, _, _ in states if k == "landing")
+    when = next((t for k, t, _, _ in states if k == "landing"), None)
+    # a computer calls it landed once it has been still for a while: the height says when it was
+    late = 0.0 if when is None or down is None else when - down
+    if "landing" in from_computer and late <= LATE_LANDED:
         add("landing", "landing", when, 0.7, "the computer's own landed state", source="computer")
     elif down is not None:
-        add("landing", "landing", down, 0.8, "the height stops changing after the descent")
+        add("landing", "landing", down, 0.8, "the height stops changing after the descent"
+            + (f"; the computer's own landed state came {late:.0f} s later"
+               if late > LATE_LANDED else ""))
     fires = _pyro_events(log, lift, t_top, add)
     if top:
         # where the computer says when its charges fired, only an opening that follows one is
