@@ -32,7 +32,7 @@ ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("ClusterDuck (new layout)")
+        self.title("ClusterDuck")
         self._set_icon()
         screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
         width = min(px(self, 1200), int(screen_width * 0.97))

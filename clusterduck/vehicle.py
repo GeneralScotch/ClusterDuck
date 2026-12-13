@@ -24,7 +24,6 @@ FIN_NUMBER_FACTOR = {5: 0.948, 6: 0.913, 7: 0.854, 8: 0.810}
 # present themselves to the flow). An estimate: nothing here has been measured.
 TUMBLE_CD_FIN, TUMBLE_CD_BODY = 1.42, 0.56
 TUMBLE_FIN_EFFECT = {1: 0.5, 2: 1.41, 3: 1.81, 4: 1.73, 5: 1.9, 6: 1.85}
-FRONT_FACE_CD = 1.1  # the open, flat front of a stage that has lost the stage above it
 SIN_STALL = math.sin(math.radians(20))
 
 
@@ -171,7 +170,10 @@ class Vehicle:
         self.cot_threshold = 0.03 * peaks.sum()
 
         # geometry
-        self.length = rocket.length
+        self.length = rocket.length  # the station of the tail, from the nose tip
+        # how long the bodies themselves are, which the drag goes by: less than that only for
+        # something that has left a rocket and does not reach the nose tip
+        self.body_length = rocket.length - min((s.x for s in rocket.segments), default=0.0)
         self.diameter = 2 * rocket.radius
         self.area = math.pi * rocket.radius**2
 
@@ -295,24 +297,21 @@ class Vehicle:
 
     def stream_cda(self, stage, before, speed=50.0):
         """Drag coefficient times area of what leaves at stage's separation (from the stages in
-        the bit mask before) flying nose first on its own: what
-        they add to the stack above them (found from two stacks), and their exposed flat front.
+        the bit mask before) flying nose first on its own, as OpenRocket takes it: a body of its
+        own length, with its own friction and base, and the open front it is left with.
         Taken at one speed in sea level air; it hardly changes below Mach 0.5."""
-        def area(part):
-            mach = np.array([speed / 340.3])
-            return float(part.drag_coefficient(mach, np.array([speed]), np.array([1.2]), 1.8e-5,
-                                               0.0)[0] * part.area)
-
-        # The flat front of each body in these stages: the fore end of its foremost segment, so
-        # the mouth of an interstage cone, a whole open body tube and nothing for a nose cone.
-        outer, inner, gone = self._parts(stage, before)
-        foremost = {}
-        for seg in self.rocket.segments:
-            if seg.stage in gone and (seg.chain not in foremost
-                                            or seg.x < foremost[seg.chain].x):
-                foremost[seg.chain] = seg
-        front = sum(math.pi * seg.fore_radius ** 2 for seg in foremost.values())
-        return max(area(outer) - area(inner), 0.0) + FRONT_FACE_CD * front
+        gone = self._parts(stage, before)[2]
+        alone = self.stack(sum(1 << k for k in gone))
+        mach = np.array([speed / 340.3])
+        drag = float(alone.drag_coefficient(mach, np.array([speed]), np.array([1.2]), 1.8e-5,
+                                            0.0)[0] * alone.area)
+        # The mouth of an interstage cone or a whole open tube: the fore end of the first body on
+        # the centreline. Off it, drag_coefficient already counts a flat front.
+        first = min((seg for seg in self.rocket.segments if seg.chain == 0 and seg.stage in gone),
+                    key=lambda seg: seg.x, default=None)
+        if first is not None:
+            drag += float(aero.stagnation_cd(mach)[0]) * math.pi * first.fore_radius**2
+        return drag
 
     def stage_margin(self, stage, before, x_cg):
         """Static margin, in calibres, of what leaves at stage's separation (from the stages in
@@ -483,7 +482,7 @@ class Vehicle:
 
     def _drag_setup(self):
         rocket = self.rocket
-        fineness = self.length / self.diameter
+        fineness = self.body_length / self.diameter
         wetted = {}  # roughness -> wetted area with that finish, corrected for thickness
         for s in rocket.segments:
             wetted[s.roughness] = wetted.get(s.roughness, 0.0) + s.wetted_area
@@ -531,9 +530,9 @@ class Vehicle:
         if self.cd_override is not None:
             return np.full_like(np.asarray(mach, dtype=float), self.cd_override)
         m = np.asarray(mach, dtype=float)
-        reynolds = np.maximum(rho * speed * self.length / mu, 1e4)
+        reynolds = np.maximum(rho * speed * self.body_length / mu, 1e4)
         base = aero.base_cd(m)
-        cd = sum(aero.skin_friction(reynolds, 0.032 * (roughness / self.length) ** 0.2, m)
+        cd = sum(aero.skin_friction(reynolds, 0.032 * (roughness / self.body_length) ** 0.2, m)
                  * wetted for roughness, wetted in self.friction_areas) / self.area
         cd = cd + base * np.maximum(self.base_area - burning_area, 0) / self.area
         cd = cd + aero.stagnation_cd(m) * self.front_faces

@@ -450,6 +450,18 @@ opening up to 5 m low, an older fault).
 | Median landing-distance gap (15 flights) | 12.5 % | 9.5 % |
 
 Every stress rocket but the unstable one is within 1 % on apogee, and the centre of pressure has a
-median gap of 0.00 calibres on every design with an OpenRocket flight. Burnout tilt on OpenRocket's
-air-start example moved further off (8.0 degrees against 4.7, was 6.5), and `recovery_dual`'s
-landing is still far from OpenRocket's (117 m against 13 m).
+median gap of 0.00 calibres on every design with an OpenRocket flight.
+
+Two figures that looked wrong were looked into afterwards, and neither is a fault in the flight:
+
+- **Burnout tilt on OpenRocket's air-start example** (8.0 degrees against 4.7). The comparison tool
+  set OpenRocket's first burnout against ClusterDuck's last. At the same moments the two agree: 4.6
+  against 4.4 degrees at the first burnout, 8.0 against 8.5 at the last.
+- **`recovery_dual`'s landing** (117 m against 13 m). Both come down by the same 1,012 m from apogee.
+  The difference is in the climb, and OpenRocket's saved flight is one draw of its gusts: with other
+  draws it lands 0 to 192 m out. With no gusts the two climbs lean into the wind within 5 %.
+
+**Dropped stages** (found by the same comparison, fixed): a stage or booster that has left is now
+given the drag of a body of its own length with an open front, as OpenRocket has it. The core of
+`hydra` is within 3 % (was 5 % low), its side boosters within 1 % (were 12 % low) and the lower stage
+of `two_stage` exact (was 5 % high).
