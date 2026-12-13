@@ -67,6 +67,8 @@ class Settings:
     delay_units: str = "s"  # "s" or "pct"
     delay_dist: str = "normal"
     charge_fail: float = 0.0  # chance that a motor's ejection charge does not fire
+    rail_into_wind: bool = False  # rail_azimuth was set from the wind at the pad
+    base_drag_cut: bool = False  # less base drag while motors burn, which OpenRocket does not do
     batch: int = 250
     aoa_limit: float = 10.0
     aoa_min_speed: float = 10.0

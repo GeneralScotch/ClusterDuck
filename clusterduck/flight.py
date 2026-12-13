@@ -391,7 +391,9 @@ class Batch:
         add(arm, -c * ey, -c * ez)
 
         mx = mx - ycg * fz + zcg * fy  # the CG moves off the axis as motors burn unevenly
-        burning = ((thrust > v.burn_threshold) * v.motor_area).sum(axis=1)
+        # as in OpenRocket, the whole base drags under thrust unless the cut is asked for
+        burning = (((thrust > v.burn_threshold) * v.motor_area).sum(axis=1)
+                   if self.s.base_drag_cut else 0.0)
         cd = v.drag_coefficient(mach, speed, rho, mu, burning)
         drag = 0.5 * rho * vbx * np.abs(vbx) * v.area * cd
         my = my + drag * zcg

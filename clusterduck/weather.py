@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from functools import cached_property
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -518,6 +519,21 @@ def reference_wind(settings, inputs):
         0.0, np.full(len(runs), REFERENCE_HEIGHT))
     speed = np.hypot(wind[:, 0], wind[:, 1])
     return speed, np.mod(np.arctan2(-wind[:, 0], -wind[:, 1]), 2 * math.pi)
+
+
+def pad_wind_from(settings):
+    """The compass bearing (deg) the nominal wind just above the pad blows from, or None where
+    it is calm. Basic weather has the one direction, whatever its speed."""
+    if settings.weather is None:
+        return settings.wind_from % 360
+    nominal = SimpleNamespace(wind_shift=np.zeros(1), wind_turn=np.zeros(1),
+                              member=np.zeros(1, int))
+    wind = make_field(settings, nominal, np.arange(1), gusts=False).wind(
+        0.0, np.array([REFERENCE_HEIGHT]))
+    east, north = float(wind[0, 0]), float(wind[0, 1])
+    if math.hypot(east, north) <= CALM:
+        return None
+    return round(math.degrees(math.atan2(-east, -north)) % 360, 1) % 360
 
 
 def run_profiles(settings, inputs, heights):

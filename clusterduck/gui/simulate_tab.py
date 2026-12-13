@@ -236,7 +236,9 @@ class SimulateTab(ttk.Frame):
         frame = groups["Rocket overrides"]
         self._check(frame, "no_saved_calibration", "Ignore mass and CG saved by OpenRocket",
                     row=frame.grid_size()[1], column=0, columnspan=3)
-        self._keys["Rocket overrides"].append("no_saved_calibration")
+        self._check(frame, "base_drag_cut", jobs.LABELS["base_drag_cut"],
+                    row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Rocket overrides"] += ["no_saved_calibration", "base_drag_cut"]
 
         frame = groups["Recovery"]
         self._check(frame, "descent", "Fly the descent under the design's parachutes",
@@ -401,7 +403,13 @@ class SimulateTab(ttk.Frame):
                 return "auto"
             return f"{saved.get(key, fallback):.3g} ({'design' if key in saved else 'default'})"
 
+        gusts = (f"{100 * saved['turbulence']:.3g} (design)" if "turbulence" in saved else
+                 "0 (default)") if vehicle is not None else "auto"
+        aimed = ("into wind (design)" if vehicle is not None and saved.get("into_wind")
+                 else launch("rail_azimuth", 0.0))
         texts = {"wind": launch("wind", 2.0), "rail_length": launch("rail_length", 1.0),
+                 "wind_from": launch("wind_from", 270.0), "turbulence": gusts,
+                 "rail_azimuth": aimed,
                  "rail_angle": launch("rail_angle", 0.0), "altitude": launch("altitude", 0.0),
                  "rail_travel": "auto", "dry_mass": "estimated", "dry_cg": "estimated",
                  "cd": "estimated"}

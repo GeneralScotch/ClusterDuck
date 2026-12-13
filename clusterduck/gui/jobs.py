@@ -114,7 +114,8 @@ LABELS.update(wind_levels="Wind levels", altitude_ref="Level altitudes",
               launch_temp="Launch temperature", launch_pressure="Launch pressure",
               weather_source="Source", weather_file="File or web address",
               weather_model="Forecast model", launch_date="Date and time",
-              station="Sounding station", weather_refresh="Download again")
+              station="Sounding station", weather_refresh="Download again",
+              base_drag_cut="Less base drag while motors burn")
 
 
 def _flag(key):
@@ -135,7 +136,7 @@ def default_form():
     form["speed"] = hardware.resolve(hardware.DEFAULT, MACHINE).name
     form.update(config="", motor="", no_saved_calibration=False, breakdown=True, descent=True,
                 sweep=False, sweep_levels=SWEEP_LEVELS, fail_motor=[], weather_refresh=False,
-                search_pack=False, terrain=True)
+                search_pack=False, terrain=True, base_drag_cut=False)
     return form
 
 
@@ -214,6 +215,8 @@ def run_arguments(design, motor_paths, form, out):
         arguments.append("--no-descent")
     if not form.get("terrain", True):
         arguments.append("--no-terrain")
+    if form.get("base_drag_cut"):
+        arguments.append("--base-drag-cut")
     if form.get("sweep"):
         levels = form.get("sweep_levels", "").replace(",", " ").split()
         for level in levels:

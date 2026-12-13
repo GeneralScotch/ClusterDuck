@@ -16,7 +16,7 @@
 - **Boosters and stages.** A separated stage or set of boosters is a point mass with an estimated drag when it tumbles. Air between pods and boosters is not modelled.
 - **Parachutes.** The rocket's own drag and the canopy's opening time are left out under a canopy, as in OpenRocket's landing model.
 - **Mass and CG** are estimated from the components unless the file holds an up-to-date OpenRocket simulation or you give your own. **Compare the printed mass, CG, CP and margin with OpenRocket before trusting a result.**
-- **Base drag.** Compared with OpenRocket, ClusterDuck deliberately lowers base drag while motors burn, so its apogees can be a few per cent higher.
+- **Base drag under thrust.** As OpenRocket does, ClusterDuck keeps the full base drag while motors burn. *Less base drag while motors burn*, under Rocket overrides, takes it off the motors' area instead, which gives apogees a few per cent higher (20 % and more on long burns at high altitude). Flight data has yet to show which is nearer.
 
 ## How well it agrees with OpenRocket
 

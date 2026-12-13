@@ -255,6 +255,7 @@ class Pack:
                 meta = json.loads(stored["meta"].tobytes().decode("utf-8"))
                 if meta["format"] != FORMAT:
                     raise ValueError("it was saved by another version of ClusterDuck")
+                meta["settings"].setdefault("base_drag_cut", True)  # made when it was always cut
                 known = {f.name for f in fields(Settings)}
                 settings = Settings(**{k: v for k, v in meta["settings"].items() if k in known})
                 settings.force_fail = tuple(settings.force_fail)

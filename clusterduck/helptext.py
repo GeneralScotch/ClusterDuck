@@ -107,6 +107,9 @@ SETTINGS = {
           "blank unless you have a measured value.",
     "no_saved_calibration": "Ignore the mass and centre of gravity that OpenRocket saved "
                             "in the file and work them out from the components instead.",
+    "base_drag_cut": "Takes the area of each burning motor off the drag at the rocket's "
+                     "base, which gives higher apogees. Off, the base drags in full under "
+                     "thrust, as in OpenRocket.",
     # Recovery
     "delay_sigma": "Scatter of the time from burnout to the ejection charge, in the units "
                    "chosen below. 0 means every charge fires on its rated delay.",
@@ -123,13 +126,15 @@ SETTINGS = {
                "the choices and what the next run will fly.",
     "wind": "The average wind speed at every height, for the basic model. Blank means the "
             "design's, or 2 m/s.",
-    "wind_from": "The compass direction the wind blows from (270 is a west wind).",
+    "wind_from": "The compass direction the wind blows from (270 is a west wind). Blank means "
+                 "the design's, or 270.",
     "wind_sigma": "How much the wind speed differs from run to run, in m/s. With levels or a "
                   "forecast the whole profile is shifted. 0 means none.",
     "wind_dir_sigma": "How much the wind direction differs from run to run, in degrees. "
                       "0 means none.",
     "turbulence": "Gusts, as a percentage of the average wind (basic) or of the wind at "
-                  "each height. 0 means a steady wind.",
+                  "each height. 0 means a steady wind. Blank means the design's for the basic "
+                  "model, and none for a forecast.",
     # Launch
     "rail_length": "The length of the launch rail, in metres. Blank means the design's, "
                    "or 1 m.",
@@ -137,7 +142,9 @@ SETTINGS = {
                    "it out from the rail length and the position of the aft lug or button.",
     "rail_angle": "The tilt of the rail from vertical, in degrees. Blank means the "
                   "design's, or vertical.",
-    "rail_azimuth": "The compass direction the rail leans towards, when it is tilted.",
+    "rail_azimuth": "The compass direction the rail leans towards, when it is tilted. Blank "
+                    "means the design's: into the wind if it is set to launch into wind, else "
+                    "its rod direction.",
     "roll": "How far the rocket is turned about its axis on the rail, in degrees. It "
             "matters when the motors or fins are not symmetric.",
     "site": "Where the rocket is launched from: the design's own site, a latitude and longitude "
@@ -323,11 +330,12 @@ def settings_list():
     for entry in jobs.FIELDS:
         groups.setdefault(entry.group, []).append((entry.label, SETTINGS.get(entry.key, "")))
     extras = {"Monte Carlo": ("breakdown", "sweep", "sweep_levels"), "Ignition": ("fail_motor",),
-              "Rocket overrides": ("no_saved_calibration",),
+              "Rocket overrides": ("no_saved_calibration", "base_drag_cut"),
               "Recovery": ("descent", "search_pack", "terrain")}
     labels = {"breakdown": "Compare the sources of scatter", "sweep": "Sweep ignition scatter",
               "sweep_levels": "Sweep levels", "fail_motor": "Motors forced to fail",
               "no_saved_calibration": "Ignore mass and CG saved by OpenRocket",
+              "base_drag_cut": jobs.LABELS["base_drag_cut"],
               "descent": "Fly the descent", "search_pack": "Make a search pack too",
               "terrain": "Land on the real terrain"}
     for group, keys in extras.items():

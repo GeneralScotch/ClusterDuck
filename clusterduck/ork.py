@@ -760,6 +760,27 @@ def _read_stage(element, number, config_id, warnings):
     return stage
 
 
+def _sound_gusts(rocket):
+    """Keep the saved gust level only where it is a sensible share of the mean wind. For a calm
+    wind that still varies OpenRocket writes a very large one, which would be flown as a gale if
+    a wind speed were then typed."""
+    gusts = rocket.conditions.get("turbulence")
+    if gusts is None:
+        return
+    if abs(rocket.conditions.get("wind", 2.0)) < 0.1:
+        del rocket.conditions["turbulence"]
+    elif gusts > 1.0:
+        rocket.conditions["turbulence"] = 1.0
+        rocket.warnings.append("the design's wind gusts by more than its mean speed; the gusts "
+                               "are flown at 100 % of it")
+
+
+def _wind_from(rocket, direction):
+    """Keep a saved wind direction: radians in the file, the compass bearing it comes from."""
+    if direction is not None:
+        rocket.conditions["wind_from"] = round(math.degrees(direction) % 360, 6) % 360
+
+
 def _read_wind_levels(wind, rocket):
     """OpenRocket's multi-level wind: metres, m/s and radians; the direction is where the wind
     comes from."""
@@ -843,12 +864,21 @@ def _read_simulations(root, rocket):
             value = _optional(conditions, tag)
             if value is not None:
                 rocket.conditions[key] = value
+        _wind_from(rocket, _optional(conditions, "winddirection"))
         for wind in conditions.findall("wind"):
             speed = _optional(wind, "speed")
-            if wind.get("model") == "average" and speed is not None:
-                rocket.conditions["wind"] = speed
+            if wind.get("model") == "average":
+                if speed is not None:
+                    rocket.conditions["wind"] = speed
+                _wind_from(rocket, _optional(wind, "direction"))
+                deviation = _optional(wind, "standarddeviation")
+                if deviation is not None and speed:
+                    rocket.conditions["turbulence"] = abs(deviation / speed)
             elif wind.get("model") == "multilevel":
                 _read_wind_levels(wind, rocket)
+        _sound_gusts(rocket)
+        if (_text(conditions, "launchintowind") or "").strip().lower() == "true":
+            rocket.conditions["into_wind"] = True  # the rail is aimed at the wind, whatever it is
         # which of the saved wind settings the simulation flies
         if (_text(conditions, "windmodeltype") or "").strip().lower() == "multilevel":
             rocket.conditions["wind_model"] = "multilevel"

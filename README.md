@@ -34,9 +34,9 @@ spaces, Ctrl+4 for the 3D view, Ctrl+5 for Review, F1 for help.
 
 The *File* menu also saves your work, in the `simulations` folder by default:
 
-- *Save settings…* / *Load settings…* keep only the settings of the run (a `.cdconfig`
+- *Save settingsâ€¦* / *Load settingsâ€¦* keep only the settings of the run (a `.cdconfig`
   file), to reuse with any design. Loading leaves the design as it is.
-- *Save simulation…* / *Load simulation…* keep the settings together with a copy
+- *Save simulationâ€¦* / *Load simulationâ€¦* keep the settings together with a copy
   of the design, its motor configuration, your own `.eng` / `.rse` thrust curves
   and any weather file (a `.cdsim` file). Loading unpacks the copies into
   `simulations/opened/` and opens the design from there, so a simulation file can
@@ -151,7 +151,7 @@ python -m clusterduck myrocket.ork --info
 
 ## Example designs
 
-*Open example…* (in Set up or the *File* menu) opens a file picker in the
+*Open exampleâ€¦* (in Set up or the *File* menu) opens a file picker in the
 `examples` folder. It holds:
 
 - `demo_cluster.ork` (3 x D12) and `mixed38_cluster.ork` (three different 38 mm motors).
@@ -210,7 +210,10 @@ window:
 | `advanced` | forecast, measured or your own wind at many heights | from the same source |
 
 `auto`, the default, flies `multilayer` if the design's saved simulation uses a
-multi-level wind (or you give `--wind-levels`), and `basic` otherwise.
+multi-level wind (or you give `--wind-levels`), and `basic` otherwise. With `basic`,
+the wind's speed, direction and gusts are those saved in the design, unless you give
+your own, and so is the way the rail leans: towards the wind if the design is set to
+launch into it, else along its saved rod direction.
 `--wind-sigma` and `--wind-dir-sigma` scatter the wind from run to run in every
 model; with levels or a profile, the whole of it is shifted and turned.
 
@@ -262,7 +265,7 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 * The site is `--lat` and `--lon`, else the design's. `--site` picks a UK club
   field instead: `ears` (Elsworth), `mrc` (Twycross), `sara` (Fairlie Moor),
   `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
-  (Heckington) or `mach` (Machrihanish); *Choose…* beside *Launch site*
+  (Heckington) or `mach` (Machrihanish); *Chooseâ€¦* beside *Launch site*
   in Set up opens the same list, to search, add to and change; `--site` takes
   your own sites too, by the short name `--help` gives. Some of these points
   are a postcode or village, so near the field but not on it. The site is not
@@ -305,8 +308,9 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--airstart-max-tilt DEG` | such a motor is not lit if the rocket is tilted more than this from vertical | 0 (no limit) |
 | `--separation-sigma MSEC` | scatter of the delay before a stage separates | 0 |
 | `--weather` | weather model (see [Weather](#weather)) | auto |
-| `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | speed from the .ork, else 2 m/s; from the west |
-| `--rail-length`, `--rail-angle` | launch rail | from the .ork, else 1 m vertical |
+| `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | from the .ork, else 2 m/s from the west with no gusts |
+| `--rail-length`, `--rail-angle`, `--rail-azimuth` | launch rail, and the way it leans | from the .ork, else 1 m vertical |
+| `--base-drag-cut` | less base drag while motors burn (see [Limits](#limits)) | off |
 | `--lat`, `--lon` or `--site` | launch site, with any weather model | the .ork's site |
 | `--rail-travel M` | distance the rocket is actually held | rail length less the height of the aft lug above the tail |
 | `--dry-mass G`, `--dry-cg MM` | use measured mass and CG (without motors) | estimated |
@@ -528,13 +532,11 @@ Where OpenRocket leaves room, these are the choices made:
 * A stage that separates before its motors burn out stops thrusting.
 
 Against the flights saved in the two-stage and three-stage example designs that come
-with OpenRocket, the sustainer's apogee is within 1 to 2.5 % of OpenRocket's, and the
+with OpenRocket, the sustainer's apogee is within 0.2 to 2.7 % of OpenRocket's, and the
 two-stage booster's apogee, landing time and descent rate within about 2 %. The
 three-stage boosters land within 3 to 10 % of OpenRocket's landing times. On the
-smaller example designs, ClusterDuck's apogee is 6 to 10 % above OpenRocket's even
-without staging. Most of that is the deliberate lower base drag under thrust (see
-[Limits](#limits)): with it left out, the booster example below is within 1 %.
-Staging has not been compared with real flights.
+smaller example designs without staging, ClusterDuck's apogee is within 2.5 % of
+OpenRocket's. Staging has not been compared with real flights.
 
 ## Pods and side boosters
 
@@ -570,17 +572,18 @@ counted once per copy. There is no interference between bodies and no sideways
 shift of the centre of pressure. A body that has no nose cone gets the drag of a
 flat face.
 
-Against OpenRocket 26.11's saved flights of its two examples, with no wind:
+Against OpenRocket 26.11's saved flights of its two examples, in the wind they save
+(2 m/s from the east):
 
 | | ClusterDuck | OpenRocket |
 |---|---|---|
-| Side boosters, apogee (lower base drag left out) | 1127 m | 1118 m |
-| Side boosters, landing time (lower base drag left out) | 225 s | 224 s |
-| Side boosters, apogee, as ClusterDuck runs by default | 1176 m | 1118 m |
-| Powered pods, apogee | 90.2 m | 90.8 m |
-| Powered pods, landing time | 10.4 s | 10.4 s |
+| Side boosters, apogee | 1119 m | 1118 m |
+| Side boosters, landing time | 224 s | 224 s |
+| Side boosters, apogee with `--base-drag-cut` | 1167 m | 1118 m |
+| Powered pods, apogee | 88.6 m | 90.8 m |
+| Powered pods, landing time | 10.3 s | 10.4 s |
 
-The boosters separate at the same moment (2.44 s), the boosters' own apogee is 333.1
+The boosters separate at the same moment (2.44 s), the boosters' own apogee is 337.4
 against 333.8 m, and the booster example's skin friction and base drag coefficients
 agree with OpenRocket's to 0.1 %. The pods' normal force slope is 11 % below
 OpenRocket's, for a reason not yet found. Neither example has been compared with a
@@ -610,7 +613,7 @@ output folder:
 | --- | --- |
 | `search_map.html` | The maps, needing no network: copy it to a phone before you go |
 | `search_areas.kml`, `search_points.gpx` | The same for a mapping app or GPS |
-| `pack.npz` | What *Open search pack…* in Recover reads |
+| `pack.npz` | What *Open search packâ€¦* in Recover reads |
 
 **On the day**, open the pack (or search for the loaded design), mark on the
 event timeline what failed, and add what was seen: a last GPS fix, times and
@@ -689,8 +692,13 @@ Compared with OpenRocket 26.11 beta's saved flights of a three-motor design (to
 Mach 1.15) and a single-motor dual-deploy design (to Mach 1.72), the normal force
 agrees within 0.2 % and the centre of pressure within 0.01 calibres. Fins that
 NACA 1307 does not cover use the classical factor, which shows less stability
-than OpenRocket gives them below Mach 1.5. One difference is deliberate:
-ClusterDuck lowers base drag while motors burn, so its drag under thrust is lower.
+than OpenRocket gives them below Mach 1.5.
+
+While motors burn, the base drags in full, as in OpenRocket. `--base-drag-cut`
+(*Less base drag while motors burn* in the window) takes each burning motor's area
+off it instead, which was the default before and raises apogees by a few per cent,
+or by 20 % and more on long burns at high altitude. Flight data has yet to show
+which is nearer.
 
 A separated stage or set of boosters is a point mass, with an estimated drag when it
 tumbles, and is flown only when the descent is. While an unstable one is followed

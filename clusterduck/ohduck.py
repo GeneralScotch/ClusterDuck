@@ -602,6 +602,8 @@ def drift_fallback(vehicle, settings, cases, apogee, speeds=(2.0, 5.0, 8.0, 11.0
     s = search_settings(replace(settings, weather=None, turbulence=0.0, wind=5.0), each, None)
     # no thrust noise either: it is drawn by a run's number, so would differ from speed to speed
     s = replace(s, wind_sigma=0.0, wind_dir_sigma=0.0, noise_sigma=0.0)
+    if s.rail_into_wind:  # a rail set to launch into wind leans into this one, from the west
+        s = replace(s, rail_azimuth=270.0)
     block = each + 1  # for one speed of one case: its first run has no scatter and is not counted
     parts = []
     for i, case in enumerate(cases):

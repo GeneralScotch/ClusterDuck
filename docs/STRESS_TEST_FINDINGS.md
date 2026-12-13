@@ -357,3 +357,72 @@ The ClusterDuck runs were deterministic: run 1, no wind, no scatter of any kind.
 - **Corrupt `.rse` files, and read-only output folders.**
 - **Window checks by eye:** layout was checked for errors only, not visually.
 - **Pod or outboard-booster designs:** not built. ClusterDuck appears not to read them.
+
+## Status of every finding on 12 December 2026
+
+Baseline: commit `ea006ad`, flown with the cases of 9 December (411 cases; 42 ended in a
+traceback). Numbers above 16 are from
+[the 9 December page](STRESS_TEST_FINDINGS_2026-12-09.md). "After Update 1" is the change that
+follows this baseline.
+
+| # | Finding | At `ea006ad` | After Update 1 |
+|---|---|---|---|
+| 1 | Saved wind direction, gusts and rail direction ignored | open | fixed: the design's are flown unless typed over |
+| 2 | Tumbling rockets settle into a false trim | fixed (9 December) | |
+| 3 | Rail buttons add no drag | open | open |
+| 4 | Base drag cut while motors burn | a choice | the cut is off unless asked for (`--base-drag-cut`) |
+| 5 | Classical fin-body interference | fixed where NACA 1307 applies | |
+| 6 | Damaged `.ork` gives a traceback | open (truncated or damaged zip and gzip) | open |
+| 7 | Very long output path: traceback | open | open |
+| 8 | Cut-off weather download crashes | fixed: tried three times, then a clear message | |
+| 9 | Saved weather with a text height: traceback | fixed | |
+| 10 | `--ignition-sigma inf` or `nan`: traceback | open | open |
+| 11 | `--cd -1` and `--dry-cg 99999` accepted | open: `--cd -1` now ends in a traceback; the CG is accepted | open |
+| 12 | Negative wind in a custom CSV accepted | open | open |
+| 13 | 120 s ascent limit: a flight still climbing is reported as its apogee | open | open |
+| 14 | Geometric height in the standard atmosphere | fixed | |
+| 15 | Large thrust noise raises apogee | open | open |
+| 16 | Ensemble with fewer runs than members flies only the first, unsaid | open | open |
+| 17 | OhDuck can't map a descent over 1,200 s | open | open (the case that showed it now lands in time, as its apogee is lower) |
+| 18 | Fins with a swept-back trailing edge skip NACA 1307 | open | open |
+| 19 | A `--motor` of another diameter gets a made-up curve | open: it warns, but blames a missing curve | open |
+| 20 | `window.json` with an odd graphics quality stops the window | fixed | |
+| 21 | `.cdsim` with a damaged design: traceback | fixed | |
+| 22 | NaN, infinity or huge values: traceback | open (34 cases) | open |
+| 23 | NaN and infinity accepted without a word | open | open |
+| 24 | Absurd values from a weather service flown unchecked | open: every run arcs over, with nothing said about the weather | open |
+| 25 | A damaged kept map download: traceback | fixed | |
+| 26 | A `sites.json` nested thousands of brackets deep stops every command with a traceback (new, unlikely) | open | open |
+| 27 | A `sites.json` saved with a byte-order mark (as some editors do) is ignored: your own sites vanish from the list with nothing said (new) | open | open |
+
+**A fault in the stress runner, found and fixed on 12 December.** Every case shared one settings
+folder, so once one case had downloaded a forecast, later cases for the same site and time flew
+the kept copy. The cases that make the weather service fail therefore tested nothing. Each case
+now has its own settings folder, and those cases were flown again.
+
+**Added cases** (55, speed levels and the launch-site list, on `ea006ad`): every study flown at
+different speed levels and worker counts wrote byte-identical `runs.csv` files. Two ended in a
+traceback: finding 26, and finding 6 again (a damaged design with several workers).
+
+**Stress cases on Update 1:** 472 cases, no new traceback (44 on both, all listed above). Five
+search cases overran their time limit while the laptop was in and out of standby; flown again, each
+took 45 to 90 s, as before.
+
+**Unit tests:** 762 pass on `ea006ad`; 776 on Update 1.
+
+**Against OpenRocket, before and after Update 1** (29 flights with a saved OpenRocket result, no
+scatter):
+
+| | `ea006ad` | Update 1 |
+|---|---|---|
+| Apogee within 3 % | 15 | 25 |
+| Median apogee gap | 2.7 % | 1.2 % |
+| Long burn to 13 km (`high_altitude`) | +23.5 % | +2.9 % |
+| Landing bearing within 20° (14 flights that land 10 m or more out) | 4 | 13 |
+
+Still outside 3 % on apogee: the unstable rocket (tumbling is modelled differently); `supersonic`,
++7.3 % (findings 3 and 18); `high_alt_supersonic`, +3.3 % at Mach 3.5; and OpenRocket's two-stage
+example, +6.6 %, only because ClusterDuck takes the pad's real height, 1,194 m, from the terrain
+where the file says 0 (on flat ground at 0 m it agrees within 0.2 %). The one landing bearing
+apart is `recovery_dual`, where a long climb and a long descent nearly cancel and leave under
+about 100 m.

@@ -38,7 +38,7 @@ from . import hardware, ohduck, parallel, safety, sites_store, terrain, weatherd
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
-from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe
+from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe, pad_wind_from
 from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SOURCES,
                           STATIONS, Request, WeatherError, nearest_station, obtain, parse_levels, parse_time,
                           sounding_time, utc_now)
@@ -145,17 +145,21 @@ def build_parser():
 
     g = p.add_argument_group("launch conditions (default: from the saved OpenRocket simulation)")
     g.add_argument("--wind", type=float, metavar="M/S", help="mean wind speed, m/s")
-    g.add_argument("--wind-from", type=float, metavar="DEG", default=270.0, help="compass degrees (default west)")
+    g.add_argument("--wind-from", type=float, metavar="DEG",
+                   help="compass degrees the wind blows from (default: the design's, or 270, west)")
     g.add_argument("--wind-sigma", type=float, metavar="M/S", default=0.0, help="run-to-run wind speed scatter, m/s")
     g.add_argument("--wind-dir-sigma", type=float, metavar="DEG", default=0.0, help="run-to-run direction scatter, deg")
-    g.add_argument("--turbulence", type=float, default=0.0, metavar="PCT",
-                   help="gusts as a percentage of mean wind")
+    g.add_argument("--turbulence", type=float, metavar="PCT",
+                   help="gusts as a percentage of mean wind (default: with basic weather the "
+                        "design's, otherwise none)")
     g.add_argument("--rail-length", type=float, metavar="M", help="length of the launch rail or rod, m")
     g.add_argument("--rail-travel", type=float, metavar="M",
                    help="distance the rocket is held (default: rail length less the height "
                         "of the aft launch lug above the tail)")
     g.add_argument("--rail-angle", type=float, metavar="DEG", help="degrees from vertical")
-    g.add_argument("--rail-azimuth", type=float, metavar="DEG", default=0.0, help="compass direction of the tilt")
+    g.add_argument("--rail-azimuth", type=float, metavar="DEG",
+                   help="compass direction of the tilt (default: the design's: into the wind if "
+                        "it says so, else its launch rod direction, or 0, north)")
     g.add_argument("--roll", type=float, metavar="DEG", default=0.0, help="rotate the rocket on the rail, deg")
     g.add_argument("--altitude", type=float, metavar="M", help="launch site altitude, m")
     g.add_argument("--lat", type=float, metavar="DEG",
@@ -244,6 +248,9 @@ def build_parser():
     g.add_argument("--dry-mass", type=float, metavar="G", help="mass without any motors, grams")
     g.add_argument("--dry-cg", type=float, metavar="MM", help="CG without motors, mm from nose tip")
     g.add_argument("--cd", type=float, metavar="CD", help="use a constant drag coefficient")
+    g.add_argument("--base-drag-cut", action="store_true",
+                   help="lower the base drag while motors burn, by the area of each burning "
+                        "motor, as ClusterDuck did before; OpenRocket does not")
     g.add_argument("--no-saved-calibration", action="store_true",
                    help="ignore mass/CG stored in the saved OpenRocket simulation")
     g.add_argument("--aoa-limit", type=float, default=10.0, metavar="DEG",
@@ -252,6 +259,11 @@ def build_parser():
     g.add_argument("--min-speed", type=float, default=10.0, metavar="M/S",
                    help="airspeed below which angle of attack is not scored (default 10 m/s)")
     return p
+
+
+def towards(settings):
+    """Which way a tilted rail leans, for the launch line."""
+    return f" towards {settings.rail_azimuth:g} deg" if settings.rail_angle else ""
 
 
 def weather_model(args, rocket):
@@ -363,6 +375,11 @@ def make_settings(args, rocket):
     def pick(value, key, fallback):
         return value if value is not None else saved.get(key, fallback)
 
+    # the design's gusts go with its own wind, so levels and forecasts do not take them on
+    if args.turbulence is not None:
+        turbulence = args.turbulence / 100
+    else:
+        turbulence = saved.get("turbulence", 0.0) if weather_model(args, rocket) == "basic" else 0.0
     settings = Settings(
         runs=args.runs, seed=args.seed,
         ignition_sigma=args.ignition_sigma / 1000, ignition_dist=args.ignition_dist,
@@ -372,16 +389,16 @@ def make_settings(args, rocket):
         airstart_max_tilt=args.airstart_max_tilt, separation_sigma=args.separation_sigma / 1000,
         impulse_sigma=args.impulse_sigma / 100, burn_sigma=args.burn_sigma / 100,
         noise_sigma=args.noise / 100, noise_tau=args.noise_tau / 1000, misalign_deg=args.misalign,
-        wind=pick(args.wind, "wind", 2.0), wind_from=args.wind_from, wind_sigma=args.wind_sigma,
-        wind_dir_sigma=args.wind_dir_sigma, turbulence=args.turbulence / 100,
+        wind=pick(args.wind, "wind", 2.0), wind_from=pick(args.wind_from, "wind_from", 270.0),
+        wind_sigma=args.wind_sigma, wind_dir_sigma=args.wind_dir_sigma, turbulence=turbulence,
         altitude=pick(args.altitude, "altitude", 0.0),
         rail_length=pick(args.rail_length, "rail_length", 1.0), rail_travel=args.rail_travel,
         rail_angle=pick(args.rail_angle, "rail_angle", 0.0),
-        rail_azimuth=args.rail_azimuth, roll=args.roll,
+        rail_azimuth=pick(args.rail_azimuth, "rail_azimuth", 0.0), roll=args.roll,
         aoa_limit=args.aoa_limit, aoa_min_speed=args.min_speed,
         descent=not args.no_descent and bool(rocket.recovery),
         delay_sigma=args.delay_sigma, delay_units=args.delay_units, delay_dist=args.delay_dist,
-        charge_fail=args.charge_fail / 100,
+        charge_fail=args.charge_fail / 100, base_drag_cut=args.base_drag_cut,
     )
     site = ((args.lat, args.lon) if args.lat is not None
             else (saved.get("latitude"), saved.get("longitude")))
@@ -403,6 +420,10 @@ def flight_settings(args, rocket, vehicle, folder, say=None):
                              "check --rail-length or set --rail-travel")
     if weather_model(args, rocket) == "advanced":
         advanced_weather(args, rocket, settings, folder, vehicle.warnings, say)
+    if args.rail_azimuth is None and rocket.conditions.get("into_wind"):
+        bearing = pad_wind_from(settings)  # known only once the weather is
+        if bearing is not None:
+            settings.rail_azimuth, settings.rail_into_wind = bearing, True
     return settings
 
 
@@ -470,7 +491,7 @@ def validate(parser, args):
         parser.error("--airstart-max-tilt is an angle in degrees, 0 (no limit) to 180")
     for name in ("ignition_sigma", "impulse_sigma", "burn_sigma", "noise", "misalign",
                  "wind_sigma", "wind_dir_sigma", "turbulence", "delay_sigma", "separation_sigma"):
-        if getattr(args, name) < 0:
+        if getattr(args, name) is not None and getattr(args, name) < 0:
             parser.error(f"--{name.replace('_', '-')} must not be negative")
     if args.noise_tau <= 0:
         parser.error("--noise-tau must be positive")
@@ -829,12 +850,13 @@ def _main(argv):
                   if given]
         if unused:
             print(f"  Note: {' and '.join(unused)} not used by {model} weather")
-        print(f"  Launch: rail {settings.rail_length:g} m at {settings.rail_angle:g} deg")
+        print(f"  Launch: rail {settings.rail_length:g} m at {settings.rail_angle:g} deg{towards(settings)}")
     else:
         if rocket.conditions.get("wind_model") == "multilevel":
             print("  Note: the design saves a multi-level wind; flying basic weather as asked")
-        print(f"  Launch: rail {settings.rail_length:g} m at {settings.rail_angle:g} deg, "
-              f"wind {settings.wind:g} m/s from {settings.wind_from:g} deg")
+        print(f"  Launch: rail {settings.rail_length:g} m at {settings.rail_angle:g} deg"
+              f"{towards(settings)}, wind {settings.wind:g} m/s from {settings.wind_from:g} deg"
+              + (f", gusts {100 * settings.turbulence:.3g} %" if settings.turbulence else ""))
         if args.lat is not None and args.altitude is None and "altitude taken" not in (terrain_note or ""):
             print(f"  Note: the launch site moved but its altitude is still the design's, "
                   f"{settings.altitude:g} m; give --altitude for the new site")

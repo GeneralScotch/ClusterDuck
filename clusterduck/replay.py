@@ -144,6 +144,7 @@ class Replay:
                 if str(stored["token"]) != token:
                     raise ValueError("it belongs to another report")
                 values = json.loads(str(stored["settings"]))
+                values.setdefault("base_drag_cut", True)  # saved when it was always cut
                 known = {f.name for f in fields(Settings)}
                 settings = Settings(**{k: v for k, v in values.items() if k in known})
                 settings.force_fail = tuple(settings.force_fail)
