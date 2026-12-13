@@ -1257,9 +1257,9 @@ def recovery_headline(vehicle, study, pct):
                          f"no charge fired in any of the {len(vz)} runs"))
         else:
             rows.append(("Ejection charge fires while still climbing", f"{climbing:.0f} %",
-                         f"vertical speed then {pct('eject_vz', 5):+.1f} to "
-                         f"{pct('eject_vz', 95):+.1f} m/s (5th-95th), nominal "
-                         f"{m['eject_vz'][0]:+.1f} m/s; no charge fired in {np.sum(~fired)} runs"))
+                         f"of the {np.sum(fired)} runs where one fired; vertical speed then "
+                         f"{pct('eject_vz', 5):+.1f} to {pct('eject_vz', 95):+.1f} m/s (5th-95th), "
+                         f"nominal {m['eject_vz'][0]:+.1f} m/s; none fired in {np.sum(~fired)} runs"))
     for j, device in enumerate(vehicle.rocket.recovery):
         key = f"descent_rate_{j + 1}"
         if np.isfinite(m[key][1:]).any():
