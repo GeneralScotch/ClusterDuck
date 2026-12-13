@@ -133,6 +133,38 @@ def rounded_edge_cd(mach):
     return np.where(mach < 0.9, below, np.where(mach < 1, between, above))
 
 
+# OpenRocket's drag coefficient of a rail button against the Mach number of the air on it
+_BUTTON_MACH = (0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.0, 1.6, 2.0, 2.8, 100.0)
+_BUTTON_CD = (1.2, 1.22, 1.25, 1.3, 1.4, 1.5, 1.6, 2.1, 1.5, 1.45, 1.33, 1.33)
+
+
+def button_drag_area(button, mach, speed, rho, mu):
+    """Drag area (CD times m^2) of a rail button, as OpenRocket computes it: it sits in the
+    boundary layer, which is thicker the further back it is, and meets the slower air there."""
+    x = max(button.x, 1e-3)
+    reynolds = np.maximum(rho * speed * x / mu, 1.0)
+    layer = 0.37 * x / reynolds**0.2
+    height = button.height
+    share = np.where(height > layer, 1 - 0.5 * layer / height, 0.5 * height / layer)
+    face = (button.outer_diameter * height
+            - (button.outer_diameter - button.inner_diameter) * button.inner_height)
+    return np.interp(mach * share, _BUTTON_MACH, _BUTTON_CD) * share**2 * stagnation_cd(mach) * face
+
+
+def lug_drag_area(lug, mach, speed, rho, mu):
+    """Drag area of a launch lug, as OpenRocket computes it: friction of the air through the
+    tube, and the thin ring of its two ends."""
+    inside = 0.0
+    bore = np.pi * lug.inner_radius**2
+    if bore > 1e-8:
+        diameter = 2 * lug.inner_radius
+        reynolds = np.maximum(rho * speed * diameter / mu, 1000.0)
+        factor = 0.25 / np.log10(lug.roughness / (3.7 * diameter) + 5.74 / reynolds**0.9) ** 2
+        inside = factor * lug.length / diameter * bore
+    ring = np.pi * lug.outer_radius**2 - bore
+    return inside + 0.7 * (stagnation_cd(mach) + base_cd(mach)) * ring
+
+
 def skin_friction(reynolds, roughness_limit, mach):
     """Friction coefficient of turbulent flow, or the surface roughness limit if that is higher."""
     turbulent = 1 / (1.5 * np.log(reynolds) - 5.6) ** 2

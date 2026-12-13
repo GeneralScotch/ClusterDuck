@@ -22,7 +22,7 @@ from .widgets import Note, ScrollFrame, Section, px
 # launch site, which fills in the latitude and longitude under Launch.
 ESSENTIALS = (("runs", "seed", "ignition_sigma"), ("weather", "site", "rail_length", "rail_angle"))
 COLUMNS = (("Monte Carlo", "Ignition", "Thrust curve", "Wind"),
-           ("Launch", "Rocket overrides", "Recovery"))
+           ("Launch", "Rocket overrides", "Recovery", "Uncertainty"))
 DESIGN_SITE = "The design's site"
 TYPED_SITE = "Typed under Launch"
 FIXED_SITES = ((DESIGN_SITE, "The one saved in the design"),

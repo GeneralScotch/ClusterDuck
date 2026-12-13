@@ -365,35 +365,35 @@ traceback). Numbers above 16 are from
 [the 9 December page](STRESS_TEST_FINDINGS_2026-12-09.md). "After Update 1" is the change that
 follows this baseline.
 
-| # | Finding | At `ea006ad` | After Update 1 |
-|---|---|---|---|
-| 1 | Saved wind direction, gusts and rail direction ignored | open | fixed: the design's are flown unless typed over |
-| 2 | Tumbling rockets settle into a false trim | fixed (9 December) | |
-| 3 | Rail buttons add no drag | open | open |
-| 4 | Base drag cut while motors burn | a choice | the cut is off unless asked for (`--base-drag-cut`) |
-| 5 | Classical fin-body interference | fixed where NACA 1307 applies | |
-| 6 | Damaged `.ork` gives a traceback | open (truncated or damaged zip and gzip) | open |
-| 7 | Very long output path: traceback | open | open |
-| 8 | Cut-off weather download crashes | fixed: tried three times, then a clear message | |
-| 9 | Saved weather with a text height: traceback | fixed | |
-| 10 | `--ignition-sigma inf` or `nan`: traceback | open | open |
-| 11 | `--cd -1` and `--dry-cg 99999` accepted | open: `--cd -1` now ends in a traceback; the CG is accepted | open |
-| 12 | Negative wind in a custom CSV accepted | open | open |
-| 13 | 120 s ascent limit: a flight still climbing is reported as its apogee | open | open |
-| 14 | Geometric height in the standard atmosphere | fixed | |
-| 15 | Large thrust noise raises apogee | open | open |
-| 16 | Ensemble with fewer runs than members flies only the first, unsaid | open | open |
-| 17 | OhDuck can't map a descent over 1,200 s | open | open (the case that showed it now lands in time, as its apogee is lower) |
-| 18 | Fins with a swept-back trailing edge skip NACA 1307 | open | open |
-| 19 | A `--motor` of another diameter gets a made-up curve | open: it warns, but blames a missing curve | open |
-| 20 | `window.json` with an odd graphics quality stops the window | fixed | |
-| 21 | `.cdsim` with a damaged design: traceback | fixed | |
-| 22 | NaN, infinity or huge values: traceback | open (34 cases) | open |
-| 23 | NaN and infinity accepted without a word | open | open |
-| 24 | Absurd values from a weather service flown unchecked | open: every run arcs over, with nothing said about the weather | open |
-| 25 | A damaged kept map download: traceback | fixed | |
-| 26 | A `sites.json` nested thousands of brackets deep stops every command with a traceback (new, unlikely) | open | open |
-| 27 | A `sites.json` saved with a byte-order mark (as some editors do) is ignored: your own sites vanish from the list with nothing said (new) | open | open |
+| # | Finding | At `ea006ad` | After Update 1 | After Update 2 |
+|---|---|---|---|---|
+| 1 | Saved wind direction, gusts and rail direction ignored | open | fixed: the design's are flown unless typed over | |
+| 2 | Tumbling rockets settle into a false trim | fixed (9 December) | | |
+| 3 | Rail buttons add no drag | open | open | fixed: buttons and lugs drag as in OpenRocket |
+| 4 | Base drag cut while motors burn | a choice | the cut is off unless asked for (`--base-drag-cut`) | a choice |
+| 5 | Classical fin-body interference | fixed where NACA 1307 applies | | fixed for the other fins too |
+| 6 | Damaged `.ork` gives a traceback | open (truncated or damaged zip and gzip) | open | fixed |
+| 7 | Very long output path: traceback | open | open | fixed: refused before anything is flown |
+| 8 | Cut-off weather download crashes | fixed: tried three times, then a clear message | | |
+| 9 | Saved weather with a text height: traceback | fixed | | |
+| 10 | `--ignition-sigma inf` or `nan`: traceback | open | open | fixed |
+| 11 | `--cd -1` and `--dry-cg 99999` accepted | open: `--cd -1` now ends in a traceback; the CG is accepted | open | fixed |
+| 12 | Negative wind in a custom CSV accepted | open | open | fixed |
+| 13 | 120 s ascent limit: a flight still climbing is reported as its apogee | open | open | fixed: the report says so; `--max-ascent` sets the limit |
+| 14 | Geometric height in the standard atmosphere | fixed | | |
+| 15 | Large thrust noise raises apogee | open | open | fixed: refused above 100 %, warned above 30 % |
+| 16 | Ensemble with fewer runs than members flies only the first, unsaid | open | open | fixed: warned |
+| 17 | OhDuck can't map a descent over 1,200 s | open | open (the case that showed it now lands in time, as its apogee is lower) | fixed: a search follows a descent up to 4,800 s |
+| 18 | Fins with a swept-back trailing edge skip NACA 1307 | open | open | fixed |
+| 19 | A `--motor` of another diameter gets a made-up curve | open: it warns, but blames a missing curve | open | fixed: refused if it cannot fit |
+| 20 | `window.json` with an odd graphics quality stops the window | fixed | | |
+| 21 | `.cdsim` with a damaged design: traceback | fixed | | |
+| 22 | NaN, infinity or huge values: traceback | open (34 cases) | open | fixed: refused |
+| 23 | NaN and infinity accepted without a word | open | open | fixed: refused |
+| 24 | Absurd values from a weather service flown unchecked | open: every run arcs over, with nothing said about the weather | open | fixed: refused |
+| 25 | A damaged kept map download: traceback | fixed | | |
+| 26 | A `sites.json` nested thousands of brackets deep stops every command with a traceback (new, unlikely) | open | open | fixed |
+| 27 | A `sites.json` saved with a byte-order mark (as some editors do) is ignored: your own sites vanish from the list with nothing said (new) | open | open | fixed |
 
 **A fault in the stress runner, found and fixed on 12 December.** Every case shared one settings
 folder, so once one case had downloaded a forecast, later cases for the same site and time flew
@@ -408,7 +408,8 @@ traceback: finding 26, and finding 6 again (a damaged design with several worker
 search cases overran their time limit while the laptop was in and out of standby; flown again, each
 took 45 to 90 s, as before.
 
-**Unit tests:** 762 pass on `ea006ad`; 776 on Update 1.
+**Unit tests:** 762 pass on `ea006ad`; 776 on Update 1. Both counts include some tests for the
+Review space that are not yet committed.
 
 **Against OpenRocket, before and after Update 1** (29 flights with a saved OpenRocket result, no
 scatter):
@@ -426,3 +427,29 @@ example, +6.6 %, only because ClusterDuck takes the pad's real height, 1,194 m, 
 where the file says 0 (on flat ground at 0 m it agrees within 0.2 %). The one landing bearing
 apart is `recovery_dual`, where a long climb and a long descent nearly cancel and leave under
 about 100 m.
+
+## Update 2 (13 December 2026)
+
+Rail button and lug drag, OpenRocket's classical fin factor, input and file checks, clearer
+messages, warnings for flights outside the checked range and the model-uncertainty settings.
+
+**Stress cases:** 504 cases. One traceback (finding 26, also on Update 1), since fixed. Two J453x3
+cases did not run: the design file was not where the runner looked. 228 cases were refused with a
+message; most are the NaN, infinite and huge values that are now refused on purpose.
+
+**Unit tests:** 819 run; four failed, all fixed (one was a parachute set to open at a height
+opening up to 5 m low, an older fault).
+
+**Against OpenRocket** (the same 29 flights, no scatter):
+
+| | Update 1 | Update 2 |
+|---|---|---|
+| Apogee within 3 % | 25 | 26 |
+| Median apogee gap | 1.2 % | 0.3 % |
+| Median top-speed gap | 0.5 % | 0.1 % |
+| Median landing-distance gap (15 flights) | 12.5 % | 9.5 % |
+
+Every stress rocket but the unstable one is within 1 % on apogee, and the centre of pressure has a
+median gap of 0.00 calibres on every design with an OpenRocket flight. Burnout tilt on OpenRocket's
+air-start example moved further off (8.0 degrees against 4.7, was 6.5), and `recovery_dual`'s
+landing is still far from OpenRocket's (117 m against 13 m).

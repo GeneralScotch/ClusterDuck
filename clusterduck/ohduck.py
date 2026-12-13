@@ -128,7 +128,7 @@ def search_settings(settings, runs, ground=None):
 
 _PER_RUN = ("ignition", "lit", "impulse_scale", "burn_scale", "misalign_y", "misalign_z",
             "wind_speed", "wind_from", "wind_shift", "wind_turn", "member", "eject_delay",
-            "separation")
+            "separation", "scatter")
 
 
 def draw(vehicle, s, marks, fall="either", tag=0):
@@ -288,7 +288,8 @@ class Record:
     @classmethod
     def join(cls, parts):
         return cls(parts[0].bodies,
-                   {key: np.concatenate([p.data[key] for p in parts]) for key in parts[0].data})
+                   {key: np.concatenate([p.data[key] for p in parts]) for key in parts[0].data
+                    if all(key in p.data for p in parts)})
 
     def landed(self, body):
         """Which runs put this body on the ground (run 0 left out), its east and north, m."""
@@ -375,6 +376,7 @@ def _slim(vehicle, s, batch, out):
         "nose_takes": batch.pins.nose_takes.any(axis=1),
         "fall": batch.fall_mode.copy(),
         "tumbled": batch.tumbled.copy(),
+        "timed_out": info["landing"] == 0,  # still in the air at the time limit
     }
     data = {k: np.asarray(v, np.float32 if np.asarray(v).dtype == np.float64 else None)
             for k, v in data.items()}
@@ -386,6 +388,9 @@ def _fly_batch(vehicle, s, inputs, ids):
     batch = make_batch(vehicle, s, inputs, ids)
     batch.inputs = inputs
     return _slim(vehicle, s, batch, batch.run())
+
+
+LONG_DESCENT = 4800.0  # s, how long a search follows a slow descent
 
 
 def fly_all(vehicle, work, progress=None, before=None):
@@ -413,6 +418,11 @@ def fly_all(vehicle, work, progress=None, before=None):
         for parts in pending:
             parallel.abandon(parts)
         raise
+    # a main that opened at apogee on a high flight can take longer to come down than a study
+    # allows; a search has to know where it lands, so such a set is flown again, for longer
+    for i, (s, inputs) in enumerate(work):
+        if s.descent_max_time < LONG_DESCENT and out[i].data["timed_out"].any():
+            out[i] = fly_all(vehicle, [(replace(s, descent_max_time=LONG_DESCENT), inputs)])[0]
     return out
 
 

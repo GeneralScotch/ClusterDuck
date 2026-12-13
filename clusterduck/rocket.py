@@ -254,6 +254,27 @@ DEPLOY_EVENTS = ("ejection", "apogee", "altitude", "launch", "lowerstageseparati
 
 
 @dataclass
+class RailButton:
+    """What a rail button's drag depends on, as OpenRocket has it. Metres."""
+    x: float  # station of the button, from the nose tip
+    height: float  # off the body
+    outer_diameter: float
+    inner_diameter: float
+    inner_height: float  # of the waist, between the base and the flange
+    stage: int = 0
+
+
+@dataclass
+class LaunchLug:
+    """A tube on the side of the body, with air flowing through it. Metres."""
+    length: float
+    inner_radius: float
+    outer_radius: float
+    roughness: float
+    stage: int = 0
+
+
+@dataclass
 class RecoveryDevice:
     """A parachute or streamer, as OpenRocket's RecoveryDevice and DeploymentConfiguration."""
     name: str
@@ -307,6 +328,8 @@ class Rocket:
     mass_items: list = field(default_factory=list)
     slots: list = field(default_factory=list)
     guides: list = field(default_factory=list)  # station of the aft end of each lug / rail button
+    buttons: list = field(default_factory=list)  # RailButton, for their drag
+    lugs: list = field(default_factory=list)  # LaunchLug, for their drag
     configs: list = field(default_factory=list)  # (config id, name, is default)
     config_id: str = ""
     config_name: str = ""
@@ -335,7 +358,8 @@ class Rocket:
         keep = lambda items: [i for i in items if i.stage in numbers]  # noqa: E731
         return replace(self, segments=keep(self.segments), fins=keep(self.fins),
                        mass_items=keep(self.mass_items), slots=keep(self.slots),
-                       recovery=keep(self.recovery),
+                       recovery=keep(self.recovery), buttons=keep(self.buttons),
+                       lugs=keep(self.lugs),
                        stages=[s for i, s in enumerate(self.stages) if i in numbers],
                        warnings=list(self.warnings))
 

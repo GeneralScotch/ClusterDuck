@@ -544,8 +544,11 @@ def record(replay, choice, progress=None, ground=None):
                            float(np.max(until[np.isfinite(until)], initial=0.0)), progress)
     warnings = [] if ground is not None else _differences(saved, choice.run, row, info)
     if warnings:
-        warnings.insert(0, f"this flight differs from run {choice.run} of the report, which was "
-                           "probably made by another version of ClusterDuck: run the study again")
+        tumbled = "tumbled" in saved and bool(np.atleast_1d(saved["tumbled"])[choice.run])
+        why = ("a tumbling flight does not replay exactly" if tumbled
+               else "the report was probably made by another version of ClusterDuck: run the "
+                    "study again")
+        warnings.insert(0, f"this flight differs from run {choice.run} of the report; {why}")
     return Animation(_meta(replay.settings, vehicle, choice.run), asdict(choice), events=made[0],
                      warnings=warnings, **made[1])
 

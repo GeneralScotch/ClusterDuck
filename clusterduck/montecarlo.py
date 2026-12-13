@@ -36,6 +36,14 @@ class Settings:
     noise_sigma: float = 0.05
     noise_tau: float = 0.03  # s, correlation time of the thrust noise
     misalign_deg: float = 0.0
+    # run-to-run uncertainty of the model itself, 1 standard deviation; 0 = none
+    drag_sigma: float = 0.0  # share of the drag coefficient
+    normal_sigma: float = 0.0  # share of the normal force, which steadies and turns the rocket
+    mass_sigma: float = 0.0  # share of the mass without motors
+    cg_sigma: float = 0.0  # m, of the CG without motors
+    density_sigma: float = 0.0  # share of the air density
+    rail_sigma: float = 0.0  # deg, of the rail angle
+    chute_sigma: float = 0.0  # share of every parachute's and streamer's drag
     # environment and launch
     wind: float = 2.0
     wind_from: float = 270.0  # degrees clockwise from north
@@ -97,6 +105,7 @@ class Inputs:
     # or when it is found in flight (apogee, altitude); stage 0 has none
     chained: np.ndarray = None  # (motors,) lit by an event of another stage, not by the pad
     pins: object = None  # flight.Pins: failures fixed run by run
+    scatter: np.ndarray = None  # (runs, SCATTER columns) of the model's uncertainty
     start: object = None  # flight.Start: flights taken up part way
 
 
@@ -196,6 +205,29 @@ def nominal_ignition(vehicle):
     return np.nan_to_num(ignition[0]), lit[0].copy()
 
 
+MODEL_SIGMAS = ("drag_sigma", "normal_sigma", "mass_sigma", "cg_sigma", "density_sigma",
+                "rail_sigma", "chute_sigma")  # the settings of the model's own uncertainty
+
+# the columns of Inputs.scatter and what leaves a run unchanged
+SCATTER = ("drag", "normal", "mass", "cg", "density", "rail", "chute")
+NEUTRAL = np.array([1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+
+
+def draw_scatter(s, n):
+    """The model's uncertainty, one row a run; run 0 has none. Its own random stream, so studies
+    without it fly exactly as before."""
+    out = np.tile(NEUTRAL, (n, 1))
+    sigma = np.array([s.drag_sigma, s.normal_sigma, s.mass_sigma, s.cg_sigma, s.density_sigma,
+                      math.radians(s.rail_sigma), s.chute_sigma])
+    if not sigma.any():
+        return out
+    for run in range(1, n):
+        out[run] += sigma * np.random.default_rng([s.seed, 8, run]).standard_normal(len(SCATTER))
+    shares = [0, 1, 2, 4, 6]
+    out[:, shares] = np.maximum(out[:, shares], 0.2)  # no run has a force or a mass near nothing
+    return out
+
+
 def draw_inputs(vehicle, s, no_charge=None, nominal_fails=False):
     """Random inputs for run 0 (the nominal baseline) plus s.runs Monte Carlo runs. no_charge,
     where given, marks as (runs, motors) the ejection charges that do not fire. With
@@ -269,7 +301,8 @@ def draw_inputs(vehicle, s, no_charge=None, nominal_fails=False):
     ends = np.where(lit, np.nan_to_num(ignition) + vehicle.burn_time * burn, 0.0)
     samples = int(math.ceil(ends.max() / s.dt_burn)) + 2
     inputs = Inputs(ignition, lit, impulse, burn, mis_y, mis_z, wind, wind_from, samples,
-                    shift, turn, member, eject_delay, separation, kind != PAD)
+                    shift, turn, member, eject_delay, separation, kind != PAD,
+                    scatter=draw_scatter(s, n))
     if s.weather is not None:  # report each run's wind just above the site
         inputs.wind_speed, inputs.wind_from = reference_wind(s, inputs)
     return inputs
@@ -569,7 +602,9 @@ class Studies:
 
 def start_breakdown(vehicle, s, runs):
     """Start the study repeated with only one source of randomness at a time."""
-    quiet = dict(runs=runs, impulse_sigma=0.0, burn_sigma=0.0, noise_sigma=0.0,
+    model = {name: getattr(s, name) for name in MODEL_SIGMAS}
+    quiet = dict(runs=runs, **dict.fromkeys(MODEL_SIGMAS, 0.0),
+                 impulse_sigma=0.0, burn_sigma=0.0, noise_sigma=0.0,
                  misalign_deg=0.0, fail_prob=0.0, force_fail=(), wind_sigma=0.0,
                  wind_dir_sigma=0.0, turbulence=0.0, ignition_sigma=0.0, steady_weather=True,
                  descent=False, airstart_sigma=None, airstart_fail=None, separation_sigma=0.0)
@@ -586,6 +621,8 @@ def start_breakdown(vehicle, s, runs):
         variants.append(("Misalignment only", dict(misalign_deg=s.misalign_deg)))
     if s.separation_sigma > 0:
         variants.append(("Separation timing only", dict(separation_sigma=s.separation_sigma)))
+    if any(model.values()):
+        variants.append(("Model uncertainty only", model))
     return Studies(vehicle, [(label, label, replace(s, **{**quiet, **extra}))
                              for label, extra in variants])
 

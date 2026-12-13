@@ -373,6 +373,16 @@ class Profile:
         if np.any(self.temperature <= 0) or np.any(self.pressure <= 0):
             raise ValueError("a weather profile holds an impossible temperature or pressure")
 
+    def fault(self):
+        """Why these values cannot be real weather, or None."""
+        if self.temperature.min() < 150 or self.temperature.max() > 345:
+            return "a temperature outside -123 to 72 degrees C"
+        if self.pressure.max() > 115000:
+            return "a pressure above 1150 hPa"
+        if np.hypot(self.east, self.north).max() > 150:
+            return "a wind of more than 150 m/s"
+        return None
+
     def on_grid(self, z):
         """Temperature, pressure, east and north at the heights z above sea level."""
         bottom, top = self.altitude[0], self.altitude[-1]
@@ -417,6 +427,11 @@ class Advanced:
         if not self.profiles:
             raise ValueError("advanced weather needs a profile")
         object.__setattr__(self, "profiles", tuple(self.profiles))
+        for profile in self.profiles:
+            fault = profile.fault()
+            if fault:
+                raise ValueError(f"the weather data ({profile.label or self.source or 'as given'}) "
+                                 f"look wrong: {fault}")
         if self.data_top is None:
             object.__setattr__(self, "data_top",
                                float(min(p.altitude[-1] for p in self.profiles)))

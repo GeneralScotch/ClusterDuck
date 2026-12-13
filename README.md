@@ -311,6 +311,8 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | from the .ork, else 2 m/s from the west with no gusts |
 | `--rail-length`, `--rail-angle`, `--rail-azimuth` | launch rail, and the way it leans | from the .ork, else 1 m vertical |
 | `--base-drag-cut` | less base drag while motors burn (see [Limits](#limits)) | off |
+| `--drag-sigma`, `--normal-sigma`, `--mass-sigma`, `--density-sigma`, `--chute-sigma` (PCT), `--cg-sigma MM`, `--rail-sigma DEG` | run-to-run uncertainty of the model itself | 0 |
+| `--max-ascent S` | longest ascent followed when the study stops at apogee | 120 s |
 | `--lat`, `--lon` or `--site` | launch site, with any weather model | the .ork's site |
 | `--rail-travel M` | distance the rocket is actually held | rail length less the height of the aft lug above the tail |
 | `--dry-mass G`, `--dry-cg MM` | use measured mass and CG (without motors) | estimated |
@@ -664,7 +666,7 @@ field, and trees, buildings and water are not modelled.
   sweeps back, or the taper is under 0.5 with the leading edge less than half
   swept): the lift the fins carry onto the body, and where it acts, depend on
   speed and on how much body lies behind the fins. Other fins, and all fins past
-  10 to 20 degrees angle of attack, use the classical Barrowman factor (1 + r/(r+s)).
+  10 to 20 degrees angle of attack, use OpenRocket's classical factor: (1 + r/(r+s))^2 up to Mach 0.9, falling to 1 + r/(r+s) at Mach 1.5.
   Roll forcing and damping keep the classical factor.
 * **Launch rail:** until the aft-most launch lug or rail button clears the top,
   the rocket's attitude is locked to the rail. It cannot rotate or weathercock,
@@ -691,8 +693,12 @@ ECMWF's and NOAA's because Open-Meteo gives no upper winds for the Met Office's.
 Compared with OpenRocket 26.11 beta's saved flights of a three-motor design (to
 Mach 1.15) and a single-motor dual-deploy design (to Mach 1.72), the normal force
 agrees within 0.2 % and the centre of pressure within 0.01 calibres. Fins that
-NACA 1307 does not cover use the classical factor, which shows less stability
-than OpenRocket gives them below Mach 1.5.
+NACA 1307 does not cover use OpenRocket's classical factor, and rail buttons and
+launch lugs drag as they do in OpenRocket. Fins in sets of one or two are averaged
+over the directions of tilt, where OpenRocket reports one direction. A drag
+coefficient set by hand, a nozzle exit diameter, a reference diameter other than
+the widest body and the clipped outline of a curved transition are not used; the
+report says so for a design that has them.
 
 While motors burn, the base drags in full, as in OpenRocket. `--base-drag-cut`
 (*Less base drag while motors burn* in the window) takes each burning motor's area

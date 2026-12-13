@@ -38,7 +38,7 @@ from . import hardware, ohduck, parallel, safety, sites_store, terrain, weatherd
 from .replay import Source
 from .report import headline, recovery_rows, rocket_rows, write_report
 from .vehicle import Vehicle
-from .weather import MODELS as WEATHER_MODELS, Level, Multilayer, describe, pad_wind_from
+from .weather import G0, MODELS as WEATHER_MODELS, Level, Multilayer, describe, pad_wind_from
 from .weatherdata import (MODELS as FORECAST_MODELS, OPENROCKET_DEFAULT_SITE, SOURCES,
                           STATIONS, Request, WeatherError, nearest_station, obtain, parse_levels, parse_time,
                           sounding_time, utc_now)
@@ -125,6 +125,16 @@ def build_parser():
                    help="how quickly the noise changes (correlation time)")
     g.add_argument("--misalign", type=float, default=0.0, metavar="DEG",
                    help="thrust misalignment, standard deviation per axis")
+    for name, metavar, what in (
+            ("drag-sigma", "PCT", "drag coefficient, per cent"),
+            ("normal-sigma", "PCT", "normal force, which steadies and turns the rocket, per cent"),
+            ("mass-sigma", "PCT", "mass without motors, per cent"),
+            ("cg-sigma", "MM", "CG without motors, mm"),
+            ("density-sigma", "PCT", "air density, per cent"),
+            ("rail-sigma", "DEG", "rail angle, degrees"),
+            ("chute-sigma", "PCT", "parachute and streamer drag, per cent")):
+        g.add_argument(f"--{name}", type=float, default=0.0, metavar=metavar,
+                       help=f"run-to-run uncertainty of the {what} (default 0)")
     g.add_argument("--no-breakdown", action="store_true",
                    help="skip the one-source-at-a-time comparison")
     g.add_argument("--sweep", type=float, nargs="*", metavar="MSEC",
@@ -258,6 +268,8 @@ def build_parser():
                         "results (default 10 deg)")
     g.add_argument("--min-speed", type=float, default=10.0, metavar="M/S",
                    help="airspeed below which angle of attack is not scored (default 10 m/s)")
+    g.add_argument("--max-ascent", type=float, default=120.0, metavar="S",
+                   help="longest ascent flown when a study stops at apogee (default 120 s)")
     return p
 
 
@@ -399,6 +411,11 @@ def make_settings(args, rocket):
         descent=not args.no_descent and bool(rocket.recovery),
         delay_sigma=args.delay_sigma, delay_units=args.delay_units, delay_dist=args.delay_dist,
         charge_fail=args.charge_fail / 100, base_drag_cut=args.base_drag_cut,
+        max_time=args.max_ascent,
+        drag_sigma=args.drag_sigma / 100, normal_sigma=args.normal_sigma / 100,
+        mass_sigma=args.mass_sigma / 100, cg_sigma=args.cg_sigma / 1000,
+        density_sigma=args.density_sigma / 100, rail_sigma=args.rail_sigma,
+        chute_sigma=args.chute_sigma / 100,
     )
     site = ((args.lat, args.lon) if args.lat is not None
             else (saved.get("latitude"), saved.get("longitude")))
@@ -424,6 +441,12 @@ def flight_settings(args, rocket, vehicle, folder, say=None):
         bearing = pad_wind_from(settings)  # known only once the weather is
         if bearing is not None:
             settings.rail_azimuth, settings.rail_into_wind = bearing, True
+    model = weather_model(args, rocket)
+    unused = ignored_options(args, model)
+    for warning in unusual_settings(settings) + ([unused] if unused else []):
+        if warning not in vehicle.warnings:
+            vehicle.warnings.append(warning)
+            (say or (lambda text: print(f"  {text}", flush=True)))(f"Note: {warning}")
     return settings
 
 
@@ -464,6 +487,160 @@ def outside_terrain(study, margin=0.98):
     east, north = np.asarray(info["land_east"], float), np.asarray(info["land_north"], float)
     far = np.nanmax(np.abs(np.column_stack([east, north])), axis=1, initial=0.0)
     return int(np.count_nonzero(far > margin * land.half))
+
+
+# the values each number can sensibly take; anything outside, or not a number at all, is refused
+LIMITS = {
+    "ignition_sigma": (0, 60000), "airstart_sigma": (0, 60000), "separation_sigma": (0, 60000),
+    "impulse_sigma": (0, 100), "burn_sigma": (0, 100), "noise": (0, 100), "noise_tau": (0, 60000),
+    "misalign": (0, 45), "delay_sigma": (0, 1000), "wind": (0, 150), "wind_from": (-360, 720),
+    "wind_sigma": (0, 100), "wind_dir_sigma": (0, 360), "turbulence": (0, 500),
+    "rail_length": (0, 100), "rail_travel": (0, 100), "rail_angle": (-89, 89),
+    "rail_azimuth": (-360, 720), "roll": (-3600, 3600), "altitude": (-500, 10000),
+    "cd": (0.001, 10), "dry_mass": (0, 1e7), "dry_cg": (0, 1e5), "aoa_limit": (0, 180),
+    "min_speed": (0, 1000), "max_ascent": (1, 3600), "sweep": (0, 60000),
+    "fail_prob": (0, 100), "charge_fail": (0, 100), "airstart_fail": (0, 100),
+    "airstart_max_tilt": (0, 180), "drag_sigma": (0, 50), "normal_sigma": (0, 50),
+    "mass_sigma": (0, 30), "cg_sigma": (0, 500), "density_sigma": (0, 20), "rail_sigma": (0, 20),
+    "chute_sigma": (0, 50),
+}
+
+
+def check_limits(parser, args):
+    for name, (low, high) in LIMITS.items():
+        given = getattr(args, name)
+        for value in given if isinstance(given, (list, tuple)) else [given]:
+            if value is not None and not (math.isfinite(value) and low <= value <= high):
+                parser.error(f"--{name.replace('_', '-')} must be a number from {low:g} to "
+                             f"{high:g}, not {value:g}")
+
+
+def unusual_settings(settings):
+    """Warnings about values that can be flown but are far from any ordinary launch."""
+    out = []
+    if settings.rail_travel is not None and settings.rail_travel > settings.rail_length + 1e-9:
+        out.append(f"guided travel of {settings.rail_travel:g} m is longer than the "
+                   f"{settings.rail_length:g} m rail")
+    if abs(settings.rail_angle) > 30:
+        out.append(f"rail angle of {settings.rail_angle:g} deg is far more than usual")
+    if settings.weather is None and settings.wind > 20:
+        out.append(f"mean wind of {settings.wind:g} m/s is far stronger than a rocket is flown in")
+    if settings.noise_sigma > 0.3:
+        out.append(f"thrust noise of {100 * settings.noise_sigma:g} % is far more than motors show; "
+                   "it raises the average impulse")
+    if max(settings.impulse_sigma, settings.burn_sigma) > 0.2:
+        out.append("total impulse or burn time scatter over 20 % is far more than motors show")
+    if settings.delay_sigma > (100 if settings.delay_units == "pct" else 30):
+        out.append(f"ejection delay scatter of {settings.delay_sigma:g} "
+                   f"{'%' if settings.delay_units == 'pct' else 's'} is far more than motors show")
+    if settings.weather is not None and settings.weather.members > settings.runs:
+        out.append(f"only the first {settings.runs} of the {settings.weather.members} weather "
+                   f"ensemble members are flown; use at least {settings.weather.members} runs")
+    return out
+
+
+def ignored_options(args, model):
+    """Weather options given that the weather model being flown does not use."""
+    used = {"advanced": ("weather_source", "weather_file", "weather_model", "launch_date",
+                         "station", "weather_refresh"),
+            "multilayer": ("wind_levels", "altitude_ref", "launch_temp", "launch_pressure"),
+            "basic": ()}[model]
+    every = ("weather_source", "weather_file", "weather_model", "launch_date", "station",
+             "weather_refresh", "wind_levels", "altitude_ref", "launch_temp", "launch_pressure")
+    given = ["--" + name.replace("_", "-") for name in every
+             if name not in used and getattr(args, name) not in (None, False)]
+    if not given:
+        return None
+    return (f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} not used by {model} "
+            "weather; see --weather")
+
+
+# the range ClusterDuck is being validated over (docs/VALIDATION_PLAN.md of the developer files)
+CHECKED_MACH, BASELINE_MACH, CHECKED_ALTITUDE = 1.5, 3.5, 14000.0
+
+
+def weakest_margin(vehicle):
+    """The liftoff static margin in the direction of tilt where it is least, where fins come in
+    sets of one or two and so act more one way than another; else None."""
+    single = [f for f in vehicle.fins if f.count < 3]
+    if not single:
+        return None
+    x_cg = vehicle.static_summary()["liftoff"]["cg"]
+    kept = [f.kavg for f in vehicle.fins]
+    margins = []
+    try:
+        for angle in np.linspace(0.0, np.pi, 37):
+            c, s = math.cos(angle), math.sin(angle)
+            for fin, k in zip(vehicle.fins, kept):
+                fin.kavg = (fin.kyy * c * c + fin.kzz * s * s + 2 * fin.kyz * s * c) if fin.count < 3 else k
+            x_cp = vehicle.stability_terms(0.1, 0.0, x_cg)[1]
+            margins.append(float((x_cp[0] - x_cg) / vehicle.diameter))
+    finally:
+        for fin, k in zip(vehicle.fins, kept):
+            fin.kavg = k
+    return min(margins)
+
+
+def domain_warnings(vehicle, study):
+    """Where this flight leaves the range that is being checked, one line each."""
+    out = []
+    top_mach = float(np.nanmax(study.records["mach"]))
+    if top_mach > BASELINE_MACH:
+        out.append(f"speed reaches Mach {top_mach:.1f}: above Mach {BASELINE_MACH:g} there is nothing "
+                   "to compare the aerodynamics with")
+    elif top_mach > CHECKED_MACH:
+        out.append(f"speed reaches Mach {top_mach:.1f}, outside the range being checked "
+                   f"(up to Mach {CHECKED_MACH:g})")
+    highest = float(np.nanmax(study.info["apogee"])) + study.settings.altitude
+    if highest > CHECKED_ALTITUDE:
+        out.append(f"flights reach {highest / 1000:.1f} km above sea level, outside the range being "
+                   f"checked (below {CHECKED_ALTITUDE / 1000:g} km)")
+    tumbled = int(np.sum(study.metrics["tumbled"][1:] > 0))
+    if tumbled:
+        out.append(f"{tumbled} of {len(study.metrics['tumbled']) - 1} runs tumbled: whether a rocket "
+                   "tumbles is being checked, but where it goes afterwards is indicative only")
+    if any(segment.chain for segment in vehicle.rocket.segments):
+        out.append("side boosters and pods have not been checked against any flight")
+    if not all(part in vehicle.mass_source for part in ("dry mass set by you", "dry CG set by you")):
+        out.append("mass and CG are worked out from the design, not measured; weigh and balance "
+                   "the rocket and give them (--dry-mass, --dry-cg)")
+    weakest = weakest_margin(vehicle)
+    if weakest is not None and weakest < vehicle.static_summary()["liftoff"]["margin"] - 0.1:
+        out.append("fins in sets of one or two: the static margin shown is averaged over the "
+                   f"directions of tilt; in the weakest direction it is {weakest:.2f} calibres")
+    return out
+
+
+def unflown(vehicle, study):
+    """Why the rocket did not leave the rail, where it did not."""
+    status = study.metrics["status"][1:]
+    stayed = int(np.sum(status == 4))
+    if not stayed:
+        return None
+    text = f"{stayed} of {len(status)} runs never left the rail"
+    weight = G0 * vehicle.static_summary()["liftoff"]["mass"]
+    thrust = sum(curve.peak_thrust for curve in vehicle.curves)
+    if thrust < weight:
+        return (f"{text}: the rocket weighs {weight:.0f} N and all the motors together peak at "
+                f"{thrust:.0f} N")
+    if np.all(study.metrics["failed_motors"][1:][status == 4] == vehicle.n_motors):
+        return f"{text}: no motor lit in them"
+    return f"{text}: too few motors lit, or too little thrust, to lift it"
+
+
+def check_folder(folder):
+    """Make the results folder and see that files can be written in it, before anything is flown.
+    Raises OSError with the reason."""
+    probe = os.path.join(folder, "probe_" + "x" * 60)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(probe, "w", encoding="utf-8"):
+            pass
+        os.remove(probe)
+    except OSError as exc:
+        hint = " (its path is very long)" if len(os.path.abspath(folder)) > 150 else ""
+        raise OSError(f"results cannot be written to '{folder}'{hint}: "
+                      f"{exc.strerror or exc}") from None
 
 
 def validate(parser, args):
@@ -513,7 +690,7 @@ def validate(parser, args):
         parser.error("--launch-temp is in degrees C, between -90 and 60")
     if args.launch_pressure is not None and not 200 <= args.launch_pressure <= 1100:
         parser.error("--launch-pressure is in hPa, between 200 and 1100")
-    if args.station is not None and not args.station.isdigit():
+    if args.station is not None and not (args.station.isdigit() and 4 <= len(args.station) <= 5):
         parser.error("--station is a number such as 03354")
     if args.launch_date:
         try:
@@ -521,10 +698,15 @@ def validate(parser, args):
         except WeatherError as exc:
             parser.error(f"--launch-date: {exc}")
     if args.wind_levels:
+        lone = args.wind_levels[0]
+        if len(args.wind_levels) == 1 and "," not in lone and lone.lower().endswith((".csv", ".txt")) \
+                and not os.path.isfile(lone):
+            parser.error(f"--wind-levels: file not found: {lone}")
         try:
             parse_levels(args.wind_levels)
         except (WeatherError, OSError) as exc:
             parser.error(f"--wind-levels: {exc}")
+    check_limits(parser, args)
 
 
 def wants_search(args):
@@ -625,6 +807,9 @@ def ohduck_maps(args, vehicle, settings, folder, name, source, case, progress):
         print(f"\n  {text}", flush=True)
 
     when = f"{args.launch_date} UTC" if args.launch_date else ""
+    if settings is not None and settings.site is None:
+        say("No launch site is set, so no KML or GPX files and no street map are made; "
+            "give --site, or --lat and --lon")
     try:
         if case is None:
             out = os.path.join(folder, "search_pack")
@@ -659,7 +844,7 @@ def recovery_warnings(rocket, study):
     if not study.settings.descent:
         return []
     m, out = study.metrics, []
-    landing = m["landing"]
+    landing = m["landing"][1:]
     for code, text in ((3, "deployed a recovery device while a motor was still burning; "
                            "OpenRocket stops such a flight, and so does ClusterDuck"),
                        (2, "came down without any recovery device deployed"),
@@ -667,7 +852,20 @@ def recovery_warnings(rocket, study):
         count = int(np.sum(landing == code))
         if count:
             out.append(f"{count} of {len(landing)} runs {text}")
-    fast = int(np.sum(np.nan_to_num(m["max_deploy_speed"]) > rocket.recovery_speed_warning))
+    flew = m["status"] != 4
+    for j, device in enumerate(rocket.recovery):
+        opened = m.get(f"deploy_time_{j + 1}")
+        if opened is None or device.deploy_event == "never" or not flew.any() \
+                or np.isfinite(opened).any():
+            continue
+        why = ""
+        if device.deploy_event == "altitude":
+            highest = float(np.nanmax(study.info["apogee"]))
+            if device.deploy_altitude > highest:
+                why = (f": it is set to open at {device.deploy_altitude:g} m, above the highest "
+                       f"apogee of {highest:.0f} m")
+        out.append(f"'{device.name}' never opened in any run{why}")
+    fast = int(np.sum(np.nan_to_num(m["max_deploy_speed"][1:]) > rocket.recovery_speed_warning))
     if fast:
         out.append(f"{fast} of {len(landing)} runs deployed a recovery device faster than "
                    f"{rocket.recovery_speed_warning:g} m/s (OpenRocket's warning speed)")
@@ -713,7 +911,10 @@ def load_vehicle(args):
     if databases:
         paths += openrocket_sources()  # after your own files, which come first
     library = load_library(paths, rocket.warnings, databases)
-    curves = resolve_motors(rocket.slots, library, rocket.warnings)
+    curves = resolve_motors(rocket.slots, library, rocket.warnings, filled=bool(args.motor))
+    if args.dry_cg is not None and args.dry_cg / 1000 > rocket.length:
+        raise ValueError(f"--dry-cg is {args.dry_cg:g} mm from the nose tip, but the rocket is "
+                         f"only {1000 * rocket.length:.0f} mm long")
     vehicle = Vehicle(rocket, curves,
                       dry_mass=None if args.dry_mass is None else args.dry_mass / 1000,
                       dry_cg=None if args.dry_cg is None else args.dry_cg / 1000,
@@ -818,6 +1019,10 @@ def _main(argv):
 
     stem = pathlib.Path(args.design).stem
     folder = args.out or os.path.join("results", stem)
+    try:
+        check_folder(folder)
+    except OSError as exc:
+        sys.exit(f"Error: {exc}")
     case = None
     if wants_search(args):
         try:
@@ -895,13 +1100,22 @@ def _main(argv):
     say_workers(main_study, breakdown_study, sweep_study)
     study = main_study.result(progress)
     print()
+    before = len(vehicle.warnings)  # those found in flight are printed after the results
     top_mach = float(np.nanmax(study.records["mach"]))
     if top_mach > TRANSONIC_MACH:
         vehicle.warnings.append(f"speed reaches Mach {top_mach:.2f}: above Mach {TRANSONIC_MACH:g} the "
                                 "aerodynamics are transonic and supersonic estimates that have not been "
                                 "checked against flight data")
-    if (study.metrics["status"] == 0).any():
-        vehicle.warnings.append("some runs reached the simulation time limit before apogee")
+    vehicle.warnings.extend(domain_warnings(vehicle, study))
+    status = study.metrics["status"][1:]
+    if (status == 0).any() and not study.settings.descent:
+        vehicle.warnings.append(
+            f"{int(np.sum(status == 0))} of {len(status)} runs were still climbing after "
+            f"{study.settings.max_time:g} s, so their apogee is only the height when time ran out; "
+            "raise --max-ascent")
+    stuck = unflown(vehicle, study)
+    if stuck:
+        vehicle.warnings.append(stuck)
     vehicle.warnings.extend(recovery_warnings(rocket, study))
     beyond = outside_terrain(study)
     if beyond:
@@ -924,6 +1138,8 @@ def _main(argv):
     print("\n  Results")
     for key, value, note in headline(vehicle, study):
         print(f"   {key:<52} {value:>10}   {note}")
+    for warning in vehicle.warnings[before:]:
+        print(f"  Note: {warning}")
     print(f"\n  Finished in {time.time() - started:.1f} s")
     print(f"  Report: {os.path.abspath(report)}")
     print(f"  Per-run data: {os.path.abspath(os.path.join(folder, 'runs.csv'))}")

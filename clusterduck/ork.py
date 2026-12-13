@@ -7,13 +7,14 @@ import io
 import math
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass
 
 import numpy as np
 
 from .rocket import (DEFAULT_ROUGHNESS, DEPLOY_EVENTS, SEPARATION_EVENTS, BodySegment, FinSet,
-                     MassItem, MotorRef, MotorSlot, RecoveryDevice, Rocket, Stage, combine,
-                     make_profile)
+                     LaunchLug, MassItem, MotorRef, MotorSlot, RailButton, RecoveryDevice, Rocket,
+                     Stage, combine, make_profile)
 
 BODY_TAGS = ("nosecone", "bodytube", "transition")
 ASSEMBLY_TAGS = ("parallelstage", "podset")  # copies of bodies set round a body tube
@@ -33,14 +34,18 @@ def load_xml(path):
     """Return the XML root of a zipped, gzipped or plain .ork file."""
     with open(path, "rb") as handle:
         data = handle.read()
-    if data[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = [n for n in archive.namelist() if n.lower().endswith((".ork", ".xml"))]
-            if not names:
-                raise OrkError("the zip archive does not contain a rocket document")
-            data = archive.read("rocket.ork" if "rocket.ork" in names else names[0])
-    if data[:2] == b"\x1f\x8b":
-        data = gzip.decompress(data)
+    try:
+        if data[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = [n for n in archive.namelist() if n.lower().endswith((".ork", ".xml"))]
+                if not names:
+                    raise OrkError("the zip archive does not contain a rocket document")
+                data = archive.read("rocket.ork" if "rocket.ork" in names else names[0])
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+    except (zipfile.BadZipFile, zlib.error, EOFError, gzip.BadGzipFile, NotImplementedError,
+            RuntimeError) as exc:
+        raise OrkError(f"the file is damaged and cannot be unpacked: {exc}") from None
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
@@ -263,6 +268,7 @@ class _Parser:
         self.chains = 0  # bodies off the centreline made so far
         self.suffix = ""  # tells apart the copies of a booster or pod set in names
         self.extra_items = []  # mass of booster sets, which belong to their own stage
+        self.empty_mounts = []  # names of motor mounts this configuration leaves empty
 
     def warn(self, message):
         if message not in self.rocket.warnings:
@@ -290,6 +296,8 @@ class _Parser:
             ref = MotorRef(_text(motor, "designation"), _text(motor, "manufacturer"),
                            _num(motor, "diameter"), _num(motor, "length"), _text(motor, "digest"))
         else:
+            if _name(elem) not in self.empty_mounts:
+                self.empty_mounts.append(_name(elem))
             return
         overhang = _num(mount, "overhang")
         event = _text(mount, "ignitionevent", "automatic")
@@ -305,6 +313,26 @@ class _Parser:
                                                x_front + length + overhang,
                                                radius, ref, event.lower(), delay, ejection,
                                                self.stage))
+
+    def protuberance(self, elem, parent, previous_end, count, spacing):
+        """Note a rail button or launch lug for its drag."""
+        if elem.tag == "launchlug":
+            outer = _num(elem, "radius", _num(elem, "outerradius", 0.0025))
+            inner = max(outer - _num(elem, "thickness", 0.0005), 0.0)
+            for _ in range(count):
+                self.rocket.lugs.append(LaunchLug(_num(elem, "length", 0.03), inner, outer,
+                                                  self.roughness(elem), self.stage))
+            return
+        height = _num(elem, "height", 0.0097) + _num(elem, "screwheight", 0.0)
+        waist = max(_num(elem, "height", 0.0097) - _num(elem, "baseheight", 0.002)
+                    - _num(elem, "flangeheight", 0.002), 0.0)
+        outer = _num(elem, "outerdiameter", 0.0097)
+        inner = _num(elem, "innerdiameter", 0.008)
+        # OpenRocket places a button as a point, with no length along the body
+        x = _axial_station(elem, parent.x, parent.length, 0.0, previous_end)
+        for i in range(count):
+            self.rocket.buttons.append(RailButton(x + i * spacing, height, outer, inner, waist,
+                                                  self.stage))
 
     def recovery_device(self, elem, density):
         """Drag and deployment of a parachute or streamer, as OpenRocket computes them."""
@@ -455,6 +483,7 @@ class _Parser:
                 own.append(_annulus_item(name, mass, x + i * spacing, length, radius, 0.0,
                                          arm * math.cos(direction), arm * math.sin(direction)))
                 self.rocket.guides.append(x + i * spacing + length)
+            self.protuberance(elem, parent, previous_end, count, spacing)
             return _apply_overrides(elem, own, [], x, length), x + length
 
         self.warn(f"component '{name}' ({tag}) is not supported and was ignored, "
@@ -622,8 +651,8 @@ class _Parser:
         volume = fins.area * thickness * FIN_VOLUME_FACTOR.get(section, 1.0)
         volume += _num(elem, "tablength") * _num(elem, "tabheight") * thickness
         fillet = _num(elem, "filletradius")
-        volume += 2 * (1 - math.pi / 4) * fillet**2 * abs(root)
-        mass = density * volume * count
+        glue = 2 * (1 - math.pi / 4) * fillet**2 * abs(root)
+        mass = (density * volume + _density(elem, density, "filletmaterial") * glue) * count
         arm = radius + fins.y_mac
         y, z = fins.y, fins.z
         if count == 1:
@@ -913,6 +942,46 @@ def _read_simulations(root, rocket):
                                "were not recognised; they were not used")
 
 
+def _not_used(element, parser):
+    """Say which settings of the design that change how it flies are not used here."""
+    everything = list(element.iter())
+    named = lambda found: ", ".join(f"'{_name(e)}'" for e in found[:4]) \
+        + (f" and {len(found) - 4} more" if len(found) > 4 else "")  # noqa: E731
+    dragged = [e for e in everything if e.find("overridecd") is not None]
+    if dragged:
+        parser.warn(f"a drag coefficient set by hand in OpenRocket, on {named(dragged)}, is not "
+                    "used: heights and speeds will differ. --cd sets one for the whole rocket")
+    nozzles = [e for e in everything if _num(e, "nozzleexitdiameter") > 0]
+    if nozzles:
+        parser.warn(f"the nozzle exit diameter set on {named(nozzles)} is not used")
+    reference = _text(element, "referencetype", "maximum").lower()
+    if reference not in ("", "maximum"):
+        parser.warn(f"the design measures its calibres from a {reference} reference diameter; "
+                    "ClusterDuck uses the widest body, so static margins read differently")
+    clipped = [e for e in element.iter("transition") if _flag(e, "shapeclipped")
+               and _text(e, "shape", "conical").lower() != "conical"]
+    if clipped:
+        parser.warn(f"{named(clipped)}: the clipped outline of a curved transition is drawn "
+                    "unclipped, so its mass and drag differ a little")
+
+
+def _several_simulations(root, rocket):
+    """Say which saved simulation's launch conditions are flown, where the design has several
+    for the configuration and they differ."""
+    section = root.find("simulations")
+    if section is None:
+        return
+    keys = ("launchrodlength", "launchrodangle", "launchroddirection", "windaverage",
+            "winddirection", "launchaltitude", "windmodeltype")
+    matching = [s for s in section.findall("simulation")
+                if _text(s.find("conditions"), "configid") == rocket.config_id]
+    seen = {tuple(_text(s.find("conditions"), key) for key in keys) for s in matching}
+    if len(seen) > 1:
+        rocket.warnings.append(f"the design saves {len(matching)} simulations of this "
+                               "configuration with different launch conditions; those of "
+                               f"'{_text(matching[0], 'name') or 'the first'}' are used")
+
+
 def load_rocket(path, config=None, fill_motor=None):
     """Parse an .ork file.
 
@@ -992,6 +1061,11 @@ def load_rocket(path, config=None, fill_motor=None):
             item.stage = parser.stage
         rocket.mass_items.extend(made)
     rocket.mass_items.extend(parser.extra_items)
+    _not_used(element, parser)
+    if parser.empty_mounts and rocket.slots:
+        parser.warn("no motor in this configuration for the mount "
+                    + ", ".join(f"'{name}'" for name in parser.empty_mounts)
+                    + ": flown empty")
     rocket.slots.sort(key=lambda slot: slot.stage)  # the motors of the top stages come first
 
     if not rocket.slots:
@@ -1002,4 +1076,5 @@ def load_rocket(path, config=None, fill_motor=None):
     if combine(rocket.mass_items).mass <= 0:
         raise OrkError("the estimated structural mass is zero; check materials or use --dry-mass")
     _read_simulations(root, rocket)
+    _several_simulations(root, rocket)
     return rocket

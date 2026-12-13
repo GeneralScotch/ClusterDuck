@@ -201,9 +201,12 @@ def read_custom(path):
         values = {}
         for name, cell in zip(names, row):
             if cell.strip():
-                if not _is_number(cell):
+                if not _is_number(cell) or not math.isfinite(float(cell)):
                     raise WeatherError(f"{path}: line {number}: '{cell.strip()}' is not a number")
                 values[name] = float(cell)
+                if name == "wind_speed_ms" and values[name] < 0:
+                    raise WeatherError(f"{path}: line {number}: a wind speed cannot be negative; "
+                                       "wind_from_deg gives the direction")
         if "altitude_m" not in values:
             raise WeatherError(f"{path}: line {number} has no altitude")
         table.append(values)
@@ -426,8 +429,8 @@ def refusal(exc):
     except (ValueError, KeyError, TypeError):
         # a page of text or HTML: its first line that says something
         lines = [line.strip() for line in html.unescape(re.sub(r"<[^<>]*>", "\n", body)).splitlines()]
-        said = [line for line in lines if len(line) > 3 and not line.lower().startswith(
-            ("<!doctype", "html", "error", str(exc.code)))]
+        said = [line for line in lines if len(line) > 3 and line != exc.reason
+                and not line.lower().startswith(("<!doctype", "html", "error", str(exc.code)))]
         reason = said[0][:160] if said else ""
     if "out of allowed range" in reason:
         return "that time is beyond what the service offers (forecasts reach about 16 days ahead)"

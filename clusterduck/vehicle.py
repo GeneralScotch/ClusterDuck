@@ -64,7 +64,8 @@ class _Fin:
         self.cos_mid = fins.cos_midchord
         self.ref_area = ref_area
         radius = fins.body_radius
-        self.interference = 1 + radius / (fins.span + radius) if radius > 0 else 1.0
+        self.tau = radius / (fins.span + radius) if radius > 0 else 0.0
+        self.interference = 1 + self.tau  # Barrowman's, for roll and above Mach 1.5
         if n >= 3:
             factor = FIN_NUMBER_FACTOR.get(n, 0.75 if n > 8 else 1.0)
             self.kyy = self.kzz = n / 2 * factor
@@ -92,13 +93,21 @@ class _Fin:
     def _isolated(self, mach, sin_alpha):
         return aero.fin_lift_slope(mach, sin_alpha, self.span, self.area, self.cos_mid, self.ref_area)
 
+    def classical(self, mach):
+        """Body interference for fins NACA 1307 does not cover, and past 10 deg angle of attack,
+        as OpenRocket has it: (1 + r/(r+s))^2 up to Mach 0.9, 1 + r/(r+s) from Mach 1.5 and
+        straight between."""
+        share = np.clip((1.5 - np.asarray(mach, dtype=float)) / 0.6, 0.0, 1.0)
+        return (1 + self.tau) * (1 + self.tau * share)
+
     def _factor(self, mach, sin_alpha, isolated):
         """Body interference factor, and the NACA 1307 part of it (K_B(W), position, weight)."""
         if self.naca is None:
-            return self.interference, None
+            return self.classical(mach), None
         k_body, x_body = self.naca.at(mach, isolated * self.ref_area / self.area)
         weight = naca1307.angle_weight(sin_alpha)
-        factor = self.interference + weight * (self.naca.k_wb + k_body - self.interference)
+        classical = self.classical(mach)
+        factor = classical + weight * (self.naca.k_wb + k_body - classical)
         return factor, (k_body, x_body, weight)
 
     def lift_slope(self, mach, sin_alpha=0.0):
@@ -120,8 +129,9 @@ class _Fin:
         if naca is None:
             return x_fin
         k_body, x_body, weight = naca
-        moment = (self.interference * x_fin + weight * (self.naca.k_wb * x_fin
-                  + k_body * (self.x_root + x_body) - self.interference * x_fin))
+        classical = self.classical(mach)
+        moment = (classical * x_fin + weight * (self.naca.k_wb * x_fin
+                  + k_body * (self.x_root + x_body) - classical * x_fin))
         return moment / factor
 
 
@@ -532,6 +542,10 @@ class Vehicle:
         # below Mach 0.8 only a conical nose has pressure drag; above Mach 1 every change of radius
         fast = np.interp(m, self.pressure_mach, self.pressure_cd)
         pressure = self.nose_cd + aero.pressure_weight(m) * (fast - self.nose_cd)
+        for button in self.rocket.buttons:
+            cd = cd + aero.button_drag_area(button, m, speed, rho, mu) / self.area
+        for lug in self.rocket.lugs:
+            cd = cd + aero.lug_drag_area(lug, m, speed, rho, mu) / self.area
         return cd + base * self.fin_te + pressure
 
     # --- summary -----------------------------------------------------------

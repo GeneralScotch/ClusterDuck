@@ -92,7 +92,7 @@ def _read():
     if _kept is None or _kept[0] != stamp:
         mine, hidden, sound = {}, set(), True
         try:
-            with open(path, encoding="utf-8") as handle:
+            with open(path, encoding="utf-8-sig") as handle:
                 values = json.load(handle)
             for key, item in values["sites"].items():
                 site = _site(key, item)
@@ -101,7 +101,7 @@ def _read():
                 else:
                     sound = False
             hidden = {key for key in values.get("hidden", []) if key in SITES}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             sound = False
         _kept = stamp, (mine, hidden, sound)
     mine, hidden, sound = _kept[1]

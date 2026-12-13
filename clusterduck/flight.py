@@ -153,6 +153,25 @@ def launch_attitude(rail_angle, rail_azimuth, roll):
     return direction, _matrix_to_quat(np.column_stack([direction, ey, ez]))
 
 
+class _Thinned:
+    """Weather whose air is each run's own share thicker or thinner."""
+
+    def __init__(self, weather, factor):
+        self.weather, self.factor = weather, factor
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["weather"], name)
+
+    def atmosphere(self, height):
+        rho, sound, mu = self.weather.atmosphere(height)
+        if np.shape(rho) == self.factor.shape:
+            rho = rho * self.factor
+        return rho, sound, mu
+
+    def wind(self, t, height):
+        return self.weather.wind(t, height)
+
+
 class Batch:
     def __init__(self, vehicle, inputs, table, weather, settings, run_ids):
         self.v, self.s, self.table, self.weather = vehicle, settings, table, weather
@@ -165,6 +184,7 @@ class Batch:
         self.ux, self.uy, self.uz = 1 / norm, uy / norm, uz / norm
 
         self.rail, self.q0 = launch_attitude(settings.rail_angle, settings.rail_azimuth, settings.roll)
+        self._scatter(inputs.scatter, settings)
         self.travel = (settings.rail_travel if settings.rail_travel is not None
                        else vehicle.guided_travel(settings.rail_length))
 
@@ -215,6 +235,8 @@ class Batch:
         self.pins = (pins if pins is not None else Pins.none(runs, D, self.stages)).rows(self.ids)
         self.pinned = self.pins.mode != AS_DESIGNED
         self.cda_eff = self.cda[None, :] * self.pins.drag if D else np.zeros((self.B, 0))
+        if D and self.chute_factor is not None:
+            self.cda_eff = self.cda_eff * self.chute_factor[:, None]
         self.lost_nose = np.zeros((self.B, D), bool)
         self.split_done = np.zeros(self.B, bool)
         self.shed = np.zeros(self.B)  # kg that has broken away
@@ -288,6 +310,42 @@ class Batch:
             fraction = np.where(off, 1.0, fraction)
         return thrust, fraction, mdot
 
+    def _scatter(self, table, settings):
+        """The model's uncertainty for each run. A quantity no run varies is left as None, so
+        that such a study flies exactly as one without."""
+        mine = None if table is None else table[self.ids]
+        column = lambda k, neutral: None if mine is None or np.all(mine[:, k] == neutral) else mine[:, k]  # noqa: E731
+        self.drag_factor, self.normal_factor = column(0, 1.0), column(1, 1.0)
+        mass, cg = column(2, 1.0), column(3, 0.0)
+        self.mass_factor = self.cg_shift = None
+        if mass is not None or cg is not None:
+            self.mass_factor = np.ones(self.B) if mass is None else mass
+            self.cg_shift = np.zeros(self.B) if cg is None else cg
+        density = column(4, 1.0)
+        if density is not None:
+            self.weather = _Thinned(self.weather, density)
+        self.chute_factor = column(6, 1.0)
+        rail = column(5, 0.0)
+        if rail is not None:  # each run has a rail of its own
+            each = [launch_attitude(settings.rail_angle + math.degrees(d), settings.rail_azimuth,
+                                    settings.roll) for d in rail]
+            self.rail = np.array([r for r, _ in each])
+            self.q0 = np.array([q for _, q in each])
+
+    def mass_of(self, v, fraction):
+        """v.mass_properties with each run's mass and CG uncertainty."""
+        mass, x, y, z, i_axial, i_trans = v.mass_properties(fraction)
+        if self.mass_factor is None:
+            return mass, x, y, z, i_axial, i_trans
+        extra = (self.mass_factor - 1) * v.struct_mass
+        total = mass + extra
+        x = (mass * x + extra * v.struct_x) / total + self.cg_shift * v.struct_mass * self.mass_factor / total
+        return total, x, y * mass / total, z * mass / total, i_axial * total / mass, i_trans * total / mass
+
+    def along_rail(self, vectors):
+        """The part of each run's vector that lies along its rail."""
+        return (vectors * self.rail).sum(axis=-1)
+
     def has(self, stages):
         """Whether each run still has the given stage (or stages, shape (runs, n) out)."""
         stages = np.asarray(stages)
@@ -302,12 +360,12 @@ class Batch:
     def mass_now(self, fraction):
         """Mass of the rocket each run is flying."""
         if self.stages == 1:
-            return self.v.mass_properties(fraction)[0] - self.shed
+            return self.mass_of(self.v, fraction)[0] - self.shed
         mass = np.zeros(self.B)
         for mask in np.unique(self.mask):
             part = self.v.stack(mask)
             rows = self.mask == mask
-            mass[rows] = part.mass_properties(fraction[:, part.motor_index])[0][rows]
+            mass[rows] = self.mass_of(part, fraction[:, part.motor_index])[0][rows]
         return mass - self.shed
 
     def evaluate(self, t, y, on_rail, diagnostics=False):
@@ -331,7 +389,7 @@ class Batch:
         qw, qx, qy, qz = y[:, 6], y[:, 7], y[:, 8], y[:, 9]
         p, q, r = y[:, 10], y[:, 11], y[:, 12]
         thrust, fraction, mdot = (a[:, n] for a in self.motors_at(t))
-        mass, xcg, ycg, zcg, i_axial, i_trans = v.mass_properties(fraction)
+        mass, xcg, ycg, zcg, i_axial, i_trans = self.mass_of(v, fraction)
 
         r00 = 1 - 2 * (qy * qy + qz * qz)
         r01 = 2 * (qx * qy - qw * qz)
@@ -361,6 +419,8 @@ class Batch:
 
         def add(arm, gy, gz):
             nonlocal fy, fz, my, mz
+            if self.normal_factor is not None:
+                gy, gz = gy * self.normal_factor, gz * self.normal_factor
             fy = fy + gy
             fz = fz + gz
             my = my - arm * gz
@@ -395,6 +455,8 @@ class Batch:
         burning = (((thrust > v.burn_threshold) * v.motor_area).sum(axis=1)
                    if self.s.base_drag_cut else 0.0)
         cd = v.drag_coefficient(mach, speed, rho, mu, burning)
+        if self.drag_factor is not None:
+            cd = cd * self.drag_factor
         drag = 0.5 * rho * vbx * np.abs(vbx) * v.area * cd
         my = my + drag * zcg
         mz = mz - drag * ycg
@@ -427,13 +489,14 @@ class Batch:
         dy[:, 10], dy[:, 11], dy[:, 12] = dp, dq, dr
 
         if on_rail.any():
-            d = self.rail
-            along = ax * d[0] + ay * d[1] + az * d[2]
-            held = (pos @ d <= 1e-6) & (vel @ d <= 1e-9) & (along < 0)
+            d = self.rail  # one for all runs, or a row for each
+            d0, d1, d2 = d[..., 0], d[..., 1], d[..., 2]
+            along = ax * d0 + ay * d1 + az * d2
+            held = (self.along_rail(pos) <= 1e-6) & (self.along_rail(vel) <= 1e-9) & (along < 0)
             along = np.where(held, 0.0, along)
-            ax = np.where(on_rail, along * d[0], ax)
-            ay = np.where(on_rail, along * d[1], ay)
-            az = np.where(on_rail, along * d[2], az)
+            ax = np.where(on_rail, along * d0, ax)
+            ay = np.where(on_rail, along * d1, ay)
+            az = np.where(on_rail, along * d2, az)
             dy[on_rail, 6:13] = 0.0
 
         dy[:, 0:3] = vel
@@ -450,6 +513,9 @@ class Batch:
         moment = np.hypot(tmy, tmz)
         trim = np.where(stable, np.minimum(np.degrees(moment / np.where(stable, restoring, 1.0)), 90.0), np.nan)
         flying = ~on_rail & (speed >= self.s.aoa_min_speed)
+        # stability matters only while the air can push: near a high apogee the same speed
+        # through thin air is as good as standing still, so it is judged as at sea level
+        pushed = flying & (speed * np.sqrt(rho / 1.225) >= self.s.aoa_min_speed)
 
         total = thrust.sum(axis=1)
         has = total > v.cot_threshold
@@ -463,7 +529,7 @@ class Batch:
             "aoa": np.where(flying, np.degrees(np.arctan2(sin_alpha * safe_speed, vbx)), np.nan),
             "tilt": np.degrees(np.arccos(np.clip(r20, -1, 1))),
             "rate": np.degrees(np.hypot(q, r)),
-            "margin": np.where(flying, (x_cp - xcg) / v.diameter, np.nan),
+            "margin": np.where(pushed, (x_cp - xcg) / v.diameter, np.nan),
             "zeta": np.where(flying, zeta, np.nan),
             "trim": np.where(flying, trim, np.nan),
             "thrust": total,
@@ -505,6 +571,22 @@ class Batch:
         if self.s.keep_flying:
             return False
         return any((drop.active & ~drop.deployed.any(axis=1)).any() for drop in self.pieces)
+
+    def _to_height(self, y, active, deployed):
+        """Whole milliseconds until a run coming down next reaches the height one of its devices
+        opens at, or None."""
+        soonest = None
+        for j, device in enumerate(self.devices):
+            if device.deploy_event != "altitude":
+                continue
+            waiting = (active & ~deployed[:, j] & ~np.isfinite(self.deploy_due[:, j])
+                       & self.has(self.dev_stage[j]) & ~self.pinned[:, j] & ~self.lost_nose[:, j]
+                       & (y[:, 5] < 0) & (y[:, 2] > device.deploy_altitude))
+            if waiting.any():
+                reach = np.min((y[waiting, 2] - device.deploy_altitude) / -y[waiting, 5])
+                reach = max(int(math.ceil(reach * 1000)), 1)
+                soonest = reach if soonest is None else min(soonest, reach)
+        return soonest
 
     def _next_event_ms(self, t_ms, active):
         """The next whole millisecond at which a motor is to be checked, a stage separates or a
@@ -625,10 +707,13 @@ class Batch:
             up = np.einsum("nij,nj->ni", r, np.column_stack([x0 - x1, y1 - y0, z1 - z0]))
             away = np.einsum("nij,nj->ni", r, np.column_stack([x0 - xb, yb - y0, zb - z0]))
             pos, vel = y[sel, 0:3].copy(), y[sel, 3:6].copy()
-            info["sep_time"][sel, k - 1] = t
-            info["sep_altitude"][sel, k - 1] = pos[:, 2]
-            info["sep_speed"][sel, k - 1] = np.linalg.norm(vel, axis=1)
-            info["sep_tilt"][sel, k - 1] = tilt[sel]
+            # stage k, and every stage still on it that leaves with it, separates now
+            for j in range(1, self.stages):
+                if j == k or (old & gone) >> j & 1:
+                    info["sep_time"][sel, j - 1] = t
+                    info["sep_altitude"][sel, j - 1] = pos[:, 2]
+                    info["sep_speed"][sel, j - 1] = np.linalg.norm(vel, axis=1)
+                    info["sep_tilt"][sel, j - 1] = tilt[sel]
             y[sel, 0:3] = pos + up
             y[sel, 3:6] = vel + np.cross(spin, up)
             if self.drops:
@@ -684,6 +769,8 @@ class Batch:
             part = self.v.stack(mask)
             rows = self.mask == mask
             nose_first = part.drag_coefficient(speed / sound, speed, rho, mu, 0.0) * part.area
+            if self.drag_factor is not None:
+                nose_first = nose_first * self.drag_factor
             out[rows] = np.where(self.fall_mode == NOSE_FIRST, nose_first, part.own_tumble_cda())[rows]
         if self.split_done.any():
             out = np.where(self.split_done, np.maximum(out - self.nose_cda, 1e-4), out)
@@ -853,6 +940,10 @@ class Batch:
                     due_ms = int(math.ceil(round(pending.min() * 1000, 6)))
                     if due_ms > t_ms:
                         step_ms = min(step_ms, due_ms - t_ms)
+                # and on the height a device opens at: at 50 m/s a whole step is 5 m
+                reach = self._to_height(y, active, deployed)
+                if reach is not None:
+                    step_ms = min(step_ms, reach)
                 if not ascent_over.all():
                     step_ms = min(step_ms, record_ms - t_ms % record_ms)
                 step_ms = min(step_ms, track_ms - t_ms % track_ms)
@@ -868,18 +959,18 @@ class Batch:
             else:
                 new = self.rk4(t, dt, y, on_rail, dt)
                 new[done] = y[done]
-            slid_back = on_rail & (new[:, 0:3] @ self.rail < 0)
+            slid_back = on_rail & (self.along_rail(new[:, 0:3]) < 0)
             new[slid_back, 0:6] = 0.0
             previous, y = y, new
             t_ms += step_ms
             t = t_ms / 1000
             self._step_drops(t - dt, dt, info)
 
-            leaving = on_rail & ~done & (y[:, 0:3] @ self.rail >= self.travel)
+            leaving = on_rail & ~done & (self.along_rail(y[:, 0:3]) >= self.travel)
             if leaving.any():
                 # The release falls inside this step: find when, then fly the rest of the step free.
-                before = previous[:, 0:3] @ self.rail
-                gained = np.maximum(y[:, 0:3] @ self.rail - before, 1e-12)
+                before = self.along_rail(previous[:, 0:3])
+                gained = np.maximum(self.along_rail(y[:, 0:3]) - before, 1e-12)
                 part = np.clip((self.travel - before) / gained, 0.0, 1.0)
                 at_exit = previous + part[:, None] * (y - previous)
                 on_rail = on_rail & ~leaving
@@ -889,7 +980,7 @@ class Batch:
                 _, diag = self.evaluate(t, y, on_rail, diagnostics=True)
                 air = at_exit[:, 3:6] - self.weather.wind(t, at_exit[:, 2])
                 airspeed = np.linalg.norm(air, axis=1)
-                cos_a = (air @ self.rail) / np.maximum(airspeed, 1e-6)
+                cos_a = self.along_rail(air) / np.maximum(airspeed, 1e-6)
                 info["exit_time"][leaving] = exit_time[leaving]
                 info["exit_speed"][leaving] = np.linalg.norm(at_exit[leaving, 3:6], axis=1)
                 info["exit_aoa"][leaving] = np.degrees(np.arccos(np.clip(cos_a[leaving], -1, 1)))

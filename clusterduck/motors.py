@@ -186,7 +186,11 @@ def load_library(paths, warnings, databases=True):
             if kind == ".db":
                 library.extend(load_database(name))
             else:
-                library.extend((load_rse if kind == ".rse" else load_eng)(name))
+                found = (load_rse if kind == ".rse" else load_eng)(name)
+                if not found:
+                    warnings.append(f"could not read motor file {os.path.basename(name)}: "
+                                    "there is no thrust curve in it")
+                library.extend(found)
         except (OSError, ValueError, TypeError, ET.ParseError) as exc:
             if kind == ".db" and not explicit:
                 continue  # some other program's file, such as Windows' Thumbs.db
@@ -339,14 +343,47 @@ def generic_motor(ref):
                       "generic estimate from the motor name", generic=True)
 
 
-def resolve_motors(slots, library, warnings):
-    """One curve per motor slot, in slot order."""
+def _any_size(ref, library):
+    """match_motor for a motor of that name whatever its size."""
+    return match_motor(replace(ref, diameter=0.0, length=0.0), library)
+
+
+def _typed_motor(slot, library):
+    """A motor typed for every mount (--motor) that is not the size of the one the design had
+    there: flown as it is if the mount can hold it, refused if it cannot."""
+    curve, remark = _any_size(slot.motor, library)
+    if curve is None:
+        return None, ""
+    room = max(slot.motor.diameter, 2 * slot.mount_radius)  # the tube can be wider than its motor
+    mount = slot.motor.diameter or room
+    if curve.diameter > room + 0.0025:
+        raise ValueError(f"'{slot.motor.designation}' is a {1000 * curve.diameter:.0f} mm motor "
+                         f"and the mount takes {1000 * mount:.0f} mm")
+    if curve.diameter < mount:
+        note = (f"'{slot.motor.designation}' is a {1000 * curve.diameter:.0f} mm motor, smaller "
+                f"than the {1000 * mount:.0f} mm mount: flown as if in an adapter, whose mass is "
+                "not counted (see --dry-mass)")
+    else:
+        note = (f"'{slot.motor.designation}' is a {1000 * curve.diameter:.0f} mm motor where the "
+                f"design flies a {1000 * mount:.0f} mm one; the mount tube is wide enough for it")
+    return curve, "; ".join(filter(None, (note, remark)))
+
+
+def resolve_motors(slots, library, warnings, filled=False):
+    """One curve per motor slot, in slot order. filled: the motor was typed for every mount."""
     curves = []
     for slot in slots:
         curve, message = match_motor(slot.motor, library)
+        if curve is None and filled:
+            curve, message = _typed_motor(slot, library)
         if curve is None:
             curve = generic_motor(slot.motor)
-            message = (f"no thrust curve for '{slot.motor.designation}': using a GENERIC "
+            other = _any_size(slot.motor, library)[0]
+            why = (f"the only curve for '{slot.motor.designation}' is for a "
+                   f"{1000 * other.diameter:.0f} mm motor, not the design's "
+                   f"{1000 * slot.motor.diameter:.0f} mm" if other is not None
+                   else f"no thrust curve for '{slot.motor.designation}'")
+            message = (f"{why}: using a GENERIC "
                        f"estimate ({curve.total_impulse:.1f} N s, {curve.burn_time:.2f} s). "
                        "Update the motor database, or download the real curve from "
                        "thrustcurve.org and pass it with --motors.")

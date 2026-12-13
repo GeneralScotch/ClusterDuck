@@ -1446,7 +1446,9 @@ def _setting_rows(s):
         skip |= {"wind", "wind_from"}
         if s.weather.name == "multilayer":
             skip.add("turbulence")
-    for key in ("airstart_sigma", "airstart_fail", "airstart_max_tilt", "separation_sigma"):
+    for key in ("airstart_sigma", "airstart_fail", "airstart_max_tilt", "separation_sigma",
+                "drag_sigma", "normal_sigma", "mass_sigma", "cg_sigma", "density_sigma",
+                "rail_sigma", "chute_sigma"):
         if getattr(s, key) in (None, 0.0):  # not used, or as for the pad
             skip.add(key)
     rows = [(k.replace("_", " "), getattr(s, k)) for k in s.__dataclass_fields__ if k not in skip]

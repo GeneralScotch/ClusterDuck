@@ -58,6 +58,21 @@ SETTINGS = {
                  "Usual value 10 degrees.",
     "min_speed": "Angle of attack is not scored while the rocket is slower than this, since "
                  "it means little near the pad. Usual value 10 m/s.",
+    "drag_sigma": "How unsure the drag estimate is: each run's drag is scaled by a random amount "
+                  "of this size (1 standard deviation). 0 leaves it as estimated. It widens the "
+                  "spread of heights and landings.",
+    "normal_sigma": "How unsure the force that steadies and turns the rocket is, as a share of it. "
+                    "It widens the spread of tilt and of how far the rocket turns into the wind.",
+    "mass_sigma": "How unsure the mass without motors is. Small if the rocket was weighed.",
+    "cg_sigma": "How unsure the balance point without motors is, in millimetres. It changes the "
+                "static margin from run to run.",
+    "density_sigma": "How unsure the air density on the day is: temperature and pressure.",
+    "rail_sigma": "How far the rail's angle may be from the one set, in degrees.",
+    "chute_sigma": "How unsure the parachutes' and streamers' drag is. It widens descent times "
+                   "and where the rocket lands.",
+    "max_ascent": "How long a climb is followed when the study stops at apogee. A flight still "
+                  "climbing then is cut off, and the report says so. Usual value 120 s; raise it "
+                  "for very high flights.",
     "breakdown": "Also runs the study with only ignition scatter and with only thrust "
                  "noise, to show which of them matters more.",
     "sweep": "Repeats the study at several ignition scatters, to show how fast the results "
