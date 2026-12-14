@@ -663,20 +663,27 @@ class _Parser:
         return _apply_overrides(elem, own, [], x, root), x + root
 
 
+def _set_radius(elem, tag):
+    """A radius the design gives, or None where it is automatic. A file keeps the value OpenRocket
+    last worked out beside the word ("auto 0.025"), which is often out of date: OpenRocket ignores
+    it and works the radius out again from the parts alongside, and so does ClusterDuck."""
+    return None if _text(elem, tag).startswith("auto") else _optional(elem, tag)
+
+
 def _body_radii(bodies, warnings):
     """Resolve fore/aft radius of every body component, including 'auto' values."""
     radii = []
     for elem in bodies:
         if elem.tag == "bodytube":
-            r = _optional(elem, "radius")
+            r = _set_radius(elem, "radius")
             radii.append([r, r])
         elif elem.tag == "nosecone":
-            pair = [0.0, _optional(elem, "aftradius")]
+            pair = [0.0, _set_radius(elem, "aftradius")]
             if _flag(elem, "isflipped"):
                 pair.reverse()
             radii.append(pair)
         else:
-            radii.append([_optional(elem, "foreradius"), _optional(elem, "aftradius")])
+            radii.append([_set_radius(elem, "foreradius"), _set_radius(elem, "aftradius")])
     for _ in range(len(radii) + 1):
         for i, elem in enumerate(bodies):
             before = radii[i - 1][1] if i > 0 else None
@@ -692,8 +699,10 @@ def _body_radii(bodies, warnings):
                     radii[i][1] = after
     for i, pair in enumerate(radii):
         for j in (0, 1):
-            if pair[j] is None:
-                warnings.append(f"could not resolve the radius of '{_name(bodies[i])}'; assumed 25 mm")
+            if pair[j] is None:  # nothing alongside to take it from: OpenRocket's 25 mm
+                warning = f"could not resolve the radius of '{_name(bodies[i])}'; assumed 25 mm"
+                if warning not in warnings:
+                    warnings.append(warning)
                 pair[j] = 0.025
     return radii
 
