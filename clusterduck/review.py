@@ -9,7 +9,7 @@ The simulated flight is the nominal run (nothing scattered) of one of
     the design and settings of the Set up tab, or of a saved simulation (.cdsim): fly_options()
     a finished report: fly_report(), which also gives the spread of its Monte Carlo runs, so
     that the logged flight can be placed in it ("apogee at the 34th percentile")
-and is kept as an animation.Animation, which the 3D replay of the Review tab draws.
+and is kept as a viewdata.ViewData, which the 3D replay of the Review tab draws.
 
 Directions: height and vertical speed positive up; acceleration along the rocket positive towards
 the nose, so +1 g sits on the pad; east and north in m from the pad.
@@ -23,10 +23,10 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import animation as animation_module
+from . import viewdata
 from . import cli, files, siteimage
 from .flightlog.clean import speed_of_sound
-from .flightlog.eventset import sim_from_animation
+from .flightlog.eventset import sim_from_view
 from .flightlog.events import KIND_NAMES, default_label
 from .montecarlo import draw_inputs
 from .replay import pick_run
@@ -200,8 +200,8 @@ def _ground_track(log, t):
 
 # --- a simulated flight as a Series ---------------------------------------------------------
 
-def series_of_animation(a, name="Simulation", rail_length=None):
-    """The curves of an animation.Animation's rocket, against time since liftoff."""
+def series_of_view(a, name="Simulation", rail_length=None):
+    """The curves of a viewdata.ViewData's rocket, against time since liftoff."""
     t = np.asarray(a.t, float)
     keep = np.concatenate(([True], np.diff(t) > 1e-9))
     t = t[keep]
@@ -213,11 +213,11 @@ def series_of_animation(a, name="Simulation", rail_length=None):
     proper = np.gradient(vel, t, axis=0) + np.array([0.0, 0.0, G])
     accel = (proper * axis).sum(axis=1)
     apogee = float(t[int(np.argmax(pos[:, 2]))])
-    ok = np.isin(state, (animation_module.RAIL, animation_module.FLYING,
-                         animation_module.NOSE_FIRST)) & (t <= apogee)
+    ok = np.isin(state, (viewdata.RAIL, viewdata.FLYING,
+                         viewdata.NOSE_FIRST)) & (t <= apogee)
     accel = np.where(ok, accel, np.nan)
     marks = {}
-    for event in sim_from_animation(a.events):
+    for event in sim_from_view(a.events):
         marks.setdefault(event.kind, []).append(event.time)
     notes = {"accel": "worked out from the simulated speed, along the rocket"}
     return Series(name, t, pos[:, 2], vel[:, 2], accel, mach, pos[:, 0], pos[:, 1], marks, notes,
@@ -230,7 +230,7 @@ def series_of_animation(a, name="Simulation", rail_length=None):
 class SimFlight:
     title: str
     origin: str                  # setup, simulation or report
-    animation: object            # animation.Animation
+    view_data: object            # viewdata.ViewData
     series: Series
     events: list                 # SimEvents, s after liftoff
     settings: object
@@ -244,8 +244,8 @@ class SimFlight:
 
 def _flight(title, origin, a, settings, spread=None, notes=None, vehicle=None):
     return SimFlight(title, origin, a,
-                     series_of_animation(a, "Simulation", getattr(settings, "rail_length", None)),
-                     sim_from_animation(a.events), settings, spread, list(notes or []),
+                     series_of_view(a, "Simulation", getattr(settings, "rail_length", None)),
+                     sim_from_view(a.events), settings, spread, list(notes or []),
                      list(a.warnings), vehicle)
 
 
@@ -260,7 +260,7 @@ def fly_options(args, folder, title="", origin="setup", say=None, progress=None)
     settings = replace(settings, runs=1, descent=True, ground=None)
     say("Flying the nominal run")
     inputs = draw_inputs(vehicle, settings)
-    a = animation_module.of_run(vehicle, settings, inputs, 0, progress=progress)
+    a = viewdata.of_run(vehicle, settings, inputs, 0, progress=progress)
     notes = [f"weather: {cli.weather_model(args, rocket)}"]
     return _flight(title or "the simulation", origin, a, settings, None, notes, vehicle)
 
@@ -272,7 +272,7 @@ def fly_report(path, say=None, progress=None):
     saved = report.replay()
     choice = replace(pick_run(saved), run=0)
     say("Flying the report's nominal run")
-    a = animation_module.record(saved, choice, progress)
+    a = viewdata.record(saved, choice, progress)
     return _flight(report.folder.rstrip("\\/").replace("\\", "/").split("/")[-1], "report", a,
                    saved.settings, spread_of(saved), ["the report's nominal run, nothing "
                                                        "scattered"], saved.vehicle())
@@ -655,6 +655,6 @@ def save_charts(path, logged, sim=None, title=""):
     figure.savefig(path)
 
 
-__all__ = ["Series", "SimFlight", "Row", "Estimate", "series_of_log", "series_of_animation",
+__all__ = ["Series", "SimFlight", "Row", "Estimate", "series_of_log", "series_of_view",
            "fly_options", "fly_report", "spread_of", "percentile_of", "compare",
            "estimate_corrections", "write_csv", "save_charts", "KIND_NAMES"]

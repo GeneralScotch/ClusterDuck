@@ -19,8 +19,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import (animation, basemap, cli, evidence, offlinepage, ohduck, parallel, searchmap,
-               searchpack, timeline)
+from . import (basemap, cli, evidence, offlinepage, ohduck, parallel, searchmap, searchpack,
+               timeline, viewdata)
 from .replay import Source
 
 # runs flown for what is on screen: one batch of the engine, fewer for staged designs, which
@@ -576,4 +576,4 @@ class Search:
         s, inputs, number = self.run_inputs(run)
         times = self.record["land"][run, :, 2]
         until = float(np.nanmax(times)) if np.isfinite(times).any() else 0.0
-        return animation.of_run(self.vehicle, s, inputs, number, until, progress)
+        return viewdata.of_run(self.vehicle, s, inputs, number, until, progress)

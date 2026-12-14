@@ -3,7 +3,7 @@
 FullScreen is the window: a thin strip with a title and a Close button over a body the caller
 fills. Esc, F11 or Close shuts it. open_image and open_map fill it with a second view of what a
 tab already shows, so the tab itself is not changed; the 3D replay builds its own body (see
-AnimationTab.go_full)."""
+ViewTab.go_full)."""
 
 from __future__ import annotations
 

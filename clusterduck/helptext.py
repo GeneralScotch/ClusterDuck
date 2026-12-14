@@ -22,7 +22,7 @@ TOPICS = (
     ("simulate", "Set up: the settings"),
     ("weather", "Weather"),
     ("reports", "Results and charts"),
-    ("animation", "The 3D view"),
+    ("view", "The 3D view"),
     ("review", "Review a flight"),
     ("ohduck", "Recover: finding a lost rocket"),
     ("recovery", "Recovery and descent"),
@@ -36,7 +36,7 @@ TOPICS = (
 )
 TITLES = dict(TOPICS)
 TAB_TOPICS = {"design": "design", "simulate": "simulate", "reports": "reports",
-              "animation": "animation", "ohduck": "ohduck", "review": "review"}
+              "view": "view", "ohduck": "ohduck", "review": "review"}
 
 # One or two sentences for each setting: what it does and what the blank or usual value means.
 # The Simulate and Weather windows show these as tooltips and the Simulate page lists them.
@@ -214,18 +214,18 @@ SETTINGS = {
     "heatmap": "The stage the landing concentration chart shows: graded bands from light yellow "
                "where few runs came down to deep crimson where most did.",
     # View tab
-    "animation_camera": "Where you watch from: close behind any stage, from beside the pad, or "
+    "view_camera": "Where you watch from: close behind any stage, from beside the pad, or "
                         "back far enough to see the whole flight. Drag the picture to look round, "
                         "turn the wheel to move nearer or further, and double-click to reset.",
-    "animation_speed": "How fast the flight plays: 1× is as it happens.",
-    "animation_graphics": "How good the picture is, and which extras it shows (for a logged flight, the "
+    "view_speed": "How fast the flight plays: 1× is as it happens.",
+    "view_graphics": "How good the picture is, and which extras it shows (for a logged flight, the "
                           "simulated flight beside it and its path line). Low is lightest on "
                           "the computer. Switching something off hides only that thing.",
-    "animation_again": "Fly the run again and download the map again, replacing this animation.",
+    "view_again": "Fly the run again and download the map again, replacing this animation.",
     # Full screen
     "fullscreen_open": "Show this on the whole screen. Esc or F11 brings you back.",
     "fullscreen_close": "Leave full screen and go back to the window (Esc or F11).",
-    "animation_full": "Show the replay on the whole screen, with its own play bar. Space plays "
+    "view_full": "Show the replay on the whole screen, with its own play bar. Space plays "
                       "and pauses, the arrows step between events, and Esc leaves.",
     # OhDuck tab
     "search_pack": "After the study, also make a search pack: a map of where every part would "

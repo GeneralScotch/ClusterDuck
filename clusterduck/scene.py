@@ -3,7 +3,7 @@ where every part of it is at any moment, the cameras, and the things to draw in 
 
 Nothing here touches the screen: gui/gl.py draws what this makes.  World axes are the
 simulation's: x east, y north, z up, in m from the pad.  Rocket meshes are in body axes, as
-animation.py has them: a part at station s aft of the nose and (y, z) off the axis is at
+viewdata.py has them: a part at station s aft of the nose and (y, z) off the axis is at
 (-s, y, z), so x points forward.
 
 A stage that is tumbling, under a canopy or on the ground has no attitude in the simulation: the
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import plume
-from .animation import ABOARD, CANOPY, ENDED, FLYING, LANDED, NOSE_FIRST, RAIL, TUMBLING
+from .viewdata import ABOARD, CANOPY, ENDED, FLYING, LANDED, NOSE_FIRST, RAIL, TUMBLING
 
 STAGE_COLOURS = ((212, 63, 53), (47, 111, 196), (237, 142, 32), (64, 153, 82), (140, 86, 182),
                  (24, 150, 160), (190, 160, 30), (120, 124, 134))
@@ -369,7 +369,7 @@ def flame_mesh(sides=12):
 @dataclass
 class Pose:
     body: int             # 0 the rocket, k what left at separation k
-    state: int            # as in animation.py
+    state: int            # as in viewdata.py
     origin: np.ndarray    # where the body's (0, 0, 0), the tip of the nose, is drawn
     attitude: np.ndarray  # body to world
     position: np.ndarray  # its centre of gravity, as simulated
@@ -384,9 +384,9 @@ class Pose:
 class Playback:
     """The saved flight at any moment."""
 
-    def __init__(self, animation, boxes):
+    def __init__(self, view_data, boxes):
         """boxes: the (lowest, highest) corner of each stage's mesh, or None."""
-        a = self.a = animation
+        a = self.a = view_data
         self.boxes = boxes
         self.t = np.asarray(a.t, float)
         self.start, self.end = float(self.t[0]), float(self.t[-1])
@@ -612,13 +612,13 @@ class Scene:
     """Everything needed to draw an animation: made once, then asked frame by frame. physics:
     flames and smoke worked out from the exhaust's physics (plume.py), as High quality has them."""
 
-    def __init__(self, animation, vehicle, sides=24, physics=False, ghost=None):
+    def __init__(self, view_data, vehicle, sides=24, physics=False, ghost=None):
         """ghost: another animation of the same vehicle, drawn see-through beside this one."""
-        self.animation = animation
-        meta = animation.meta
+        self.view_data = view_data
+        meta = view_data.meta
         self.meshes = stage_meshes(vehicle, sides)
-        self.playback = Playback(animation, [m.bounds() for m in self.meshes])
-        self.ghost_animation = ghost
+        self.playback = Playback(view_data, [m.bounds() for m in self.meshes])
+        self.ghost_data = ghost
         self.ghost = self.ghost_meshes = None
         if ghost is not None:
             self.ghost = Playback(ghost, [m.bounds() for m in self.meshes])
@@ -631,7 +631,7 @@ class Scene:
         self.flame = flame_mesh()
         self.pad = self._pad(vehicle)
         self.length, self.diameter = float(vehicle.length), float(vehicle.diameter)
-        self.exhaust = plume.Exhaust(animation, self.playback) if physics else None
+        self.exhaust = plume.Exhaust(view_data, self.playback) if physics else None
         self.smoke = None if physics else self._smoke()
         points = np.vstack([np.zeros(3)] + [self.playback.path(k, self.playback.end)
                                             for k in self.playback.bodies]
@@ -644,7 +644,7 @@ class Scene:
 
     def _pad(self, vehicle):
         """The pad and the launch rail, alongside the rocket as it first stands."""
-        a = self.animation
+        a = self.view_data
         first = self.playback.pose(0, self.playback.start)
         turn, along = first.attitude, first.attitude[:, 0]
         tail = first.origin + along * self.playback.box(first.members)[0][0]
@@ -657,7 +657,7 @@ class Scene:
     def _smoke(self):
         """Where exhaust was left: times and points while anything on the rocket burns."""
         p = self.playback
-        burning = np.asarray(self.animation.thrust).sum(axis=1) > 0.5
+        burning = np.asarray(self.view_data.thrust).sum(axis=1) > 0.5
         times = np.arange(p.start, p.end, SMOKE_STEP)
         times = times[burning[np.clip(np.searchsorted(p.t, times, side="right") - 1, 0,
                                       len(p.t) - 1)]]

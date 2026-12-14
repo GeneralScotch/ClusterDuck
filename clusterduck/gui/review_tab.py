@@ -20,7 +20,7 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 
 from .. import flightlog, helptext, review, reviewsearch
-from ..flightlog import LogError, NeedsMapping, animate, computers
+from ..flightlog import LogError, NeedsMapping, logview, computers
 from ..flightlog.eventset import EventSet
 from ..flightlog.generic import Mapping
 from ..flightlog.events import KINDS
@@ -1027,7 +1027,7 @@ class ReviewTab(ttk.Frame):
         if flight is None or self.logged_series is None or flight.vehicle is None:
             return
         try:
-            made, notes = animate.animation_of_log(self.logged_series, flight.animation,
+            made, notes = logview.view_of_log(self.logged_series, flight.view_data,
                                                    self.pairing, log=self.log,
                                                    nose=GYROS[self.gyros.current()][0])
         except ValueError as exc:
@@ -1035,13 +1035,13 @@ class ReviewTab(ttk.Frame):
                                 parent=self)
             return
         name = os.path.basename(self.path)
-        view = self.app.animation
+        view = self.app.view_tab
         view.show_flight(replace(made, warnings=notes), flight.vehicle, None,
-                         f"{name}: flight log and simulation", ghost=flight.animation,
+                         f"{name}: flight log and simulation", ghost=flight.view_data,
                          back=self.app.show_review,
                          said="The flight log, with the simulation as the pale ghost, matched "
                               "at liftoff.")
-        self.app.show_animation()
+        self.app.show_view()
 
     # --- saving and opening a review -------------------------------------------------------
 

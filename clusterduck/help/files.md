@@ -13,7 +13,7 @@ A setting in a file that this version cannot use is skipped, and you are told wh
 
 Each run is saved under the `results` folder inside ClusterDuck, in its own folder named after the design (or whatever you typed in *Save the report in*). A new run never replaces an old one without asking.
 
-A report's folder also holds `replay.npz`, which is what the [3D view](help:animation) needs to fly one run again, and once you have made an animation `animation.npz` and, with a launch site, the map in `terrain.npz`. The last two can be deleted to save room: the animation can be made again.
+A report's folder also holds `replay.npz`, which is what the [3D view](help:view) needs to fly one run again, and once you have made an animation `animation.npz` and, with a launch site, the map in `terrain.npz`. The last two can be deleted to save room: the animation can be made again.
 
 ## What the window remembers
 

@@ -136,9 +136,9 @@ def real_site(site):
     return PADS[key] if key in PADS else (latitude, longitude)
 
 
-def needed_half(animation):
+def needed_half(view_data):
     """How far from the pad the map must reach to take in the flight."""
-    points = np.vstack([animation.pos.reshape(-1, 3), animation.drop_pos.reshape(-1, 3)])
+    points = np.vstack([view_data.pos.reshape(-1, 3), view_data.drop_pos.reshape(-1, 3)])
     points = points[np.isfinite(points).all(axis=1)]
     furthest = float(np.abs(points[:, :2]).max(initial=0.0))
     return float(np.clip(math.ceil((1.25 * furthest + 400) / 250) * 250, SMALLEST, LARGEST))

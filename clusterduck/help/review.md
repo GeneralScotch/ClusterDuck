@@ -84,7 +84,7 @@ The GPS fix and what you saw are not used here, so that the log alone decides, a
 
 ## The 3D replay
 
-**3D replay** opens the [3D view](help:animation) with the flight log and, as a pale see-through ghost, the simulation, both from liftoff. **Back to Review** returns. Under *Graphics* are switches for the ghost and its path line, and a line under the picture gives the log, the simulation and the difference in height, speed and Mach number.
+**3D replay** opens the [3D view](help:view) with the flight log and, as a pale see-through ghost, the simulation, both from liftoff. **Back to Review** returns. Under *Graphics* are switches for the ghost and its path line, and a line under the picture gives the log, the simulation and the difference in height, speed and Mach number.
 
 What is the log's and what is borrowed:
 

@@ -438,7 +438,7 @@ _OPTIONAL = ("wind_t", "wind_z", "wind")  # missing from older files
 
 
 @dataclass
-class Animation:
+class ViewData:
     """One flight in frames, with its events. Arrays over the frames; see the module docstring."""
 
     meta: dict
@@ -549,7 +549,7 @@ def record(replay, choice, progress=None, ground=None):
                else "the report was probably made by another version of ClusterDuck: run the "
                     "study again")
         warnings.insert(0, f"this flight differs from run {choice.run} of the report; {why}")
-    return Animation(_meta(replay.settings, vehicle, choice.run), asdict(choice), events=made[0],
+    return ViewData(_meta(replay.settings, vehicle, choice.run), asdict(choice), events=made[0],
                      warnings=warnings, **made[1])
 
 
@@ -557,7 +557,7 @@ def of_run(vehicle, settings, inputs, run, until=0.0, progress=None):
     """One run of a set of inputs, flown with its batch, as an animation: for a run of a recovery
     search, which has no report. until is about when it ends, s, to measure progress by."""
     _, _, made = _fly(vehicle, settings, inputs, run, until, progress)
-    return Animation(_meta(settings, vehicle, run), {"run": int(run)}, events=made[0],
+    return ViewData(_meta(settings, vehicle, run), {"run": int(run)}, events=made[0],
                      warnings=[], **made[1])
 
 
@@ -588,19 +588,19 @@ def create(target, progress=None, say=None):
     if say:
         say(f"Run {choice.run} of {choice.runs} is nearest the median apogee, time to apogee and "
             "landing point")
-    animation = record(replay, choice, progress)
+    view_data = record(replay, choice, progress)
     if say:
-        for warning in animation.warnings:
+        for warning in view_data.warnings:
             say(f"Note: {warning}")
-    land = _map(report, animation, say)
+    land = _map(report, view_data, say)
     if land is not None:  # fly it again down onto the real ground, which may not be the pad's height
         if say:
             say("Flying it again down onto the ground of the map")
         again = record(replay, choice, progress, ground=land)
-        again.warnings = animation.warnings
-        animation = again
+        again.warnings = view_data.warnings
+        view_data = again
     out = os.path.join(report.folder, FILE)
-    animation.save(out, report.data_token)
+    view_data.save(out, report.data_token)
     return out
 
 

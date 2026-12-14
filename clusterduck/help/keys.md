@@ -7,7 +7,7 @@
 - **Ctrl+1**, **Ctrl+2** and **Ctrl+3** show Set up, Results and Recover (OhDuck!). **Ctrl+4** shows the 3D view in Results. **Ctrl+5** shows [Review](help:review).
 - **Ctrl+D** switches dark mode.
 - **Left** and **Right** step through the charts in Results, and from event to event in the 3D view.
-- **Space** plays or pauses the [animation](help:animation).
+- **Space** plays or pauses the [animation](help:view).
 - **Esc** or **F11** leaves a chart, map or 3D view shown on the [full screen](help:keys). In full screen the 3D view keeps **Space** and the arrows.
 - **Alt+F**, **Alt+V**, **Alt+R**, **Alt+H** open the File, View, Run and Help menus.
 - **Esc** closes the Weather window and this one.

@@ -12,7 +12,7 @@ import tkinter as tk
 from types import SimpleNamespace
 from tkinter import ttk
 
-from .. import animation, helptext, hud, scene, terrain
+from .. import helptext, hud, scene, terrain, viewdata
 from ..ork import OrkError
 from . import gl, jobs, prefs, theme
 from .theme import M, S, XS, px
@@ -47,7 +47,7 @@ def saved_graphics():
     return out, chosen
 
 
-class AnimationTab(ttk.Frame):
+class ViewTab(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master, padding=px(app, S))
         self.app = app
@@ -95,7 +95,7 @@ class AnimationTab(ttk.Frame):
         self.camera_box = ttk.Combobox(top, state="readonly", width=26)
         self.camera_box.grid(row=0, column=2, rowspan=2)
         self.camera_box.bind("<<ComboboxSelected>>", self._camera_picked)
-        attach(helptext.SETTINGS["animation_camera"], label, self.camera_box)
+        attach(helptext.SETTINGS["view_camera"], label, self.camera_box)
 
         menu = self.graphics_menu = tk.Menu(self, tearoff=False)
         self.quality = tk.StringVar(value=self.graphics["quality"])
@@ -110,10 +110,10 @@ class AnimationTab(ttk.Frame):
                                  command=lambda key=key: self._switched(key))
         self.graphics_button = ttk.Menubutton(top, text="Graphics", menu=menu)
         self.graphics_button.grid(row=0, column=3, rowspan=2, padx=(px(self, M), 0))
-        attach(helptext.SETTINGS["animation_graphics"], self.graphics_button)
+        attach(helptext.SETTINGS["view_graphics"], self.graphics_button)
         self.again = ttk.Button(top, text="Make again", command=self.create)
         self.again.grid(row=0, column=4, rowspan=2, padx=(px(self, S), 0))
-        attach(helptext.SETTINGS["animation_again"], self.again)
+        attach(helptext.SETTINGS["view_again"], self.again)
         self.back = ttk.Button(top, text="Back to the report", command=self.leave_flight)
         self.back.grid(row=0, column=5, rowspan=2, padx=(px(self, S), 0))
         self.back.grid_remove()
@@ -167,7 +167,7 @@ class AnimationTab(ttk.Frame):
         self.speed.set("1×")
         self.speed.grid(row=0, column=4, padx=(px(self, S), px(self, M)))
         self.speed.bind("<<ComboboxSelected>>", lambda e: self._to_picture())
-        attach(helptext.SETTINGS["animation_speed"], self.speed)
+        attach(helptext.SETTINGS["view_speed"], self.speed)
         self.slider = ttk.Scale(bar, orient="horizontal", command=self._scrubbed)
         self.slider.grid(row=0, column=5, sticky="ew")
         self._sliding = False
@@ -175,7 +175,7 @@ class AnimationTab(ttk.Frame):
         self.clock.grid(row=0, column=6, padx=(px(self, S), 0))
         self.full_button = ttk.Button(bar, text="Full screen", command=self.go_full)
         self.full_button.grid(row=0, column=7, padx=(px(self, S), 0))
-        attach(helptext.SETTINGS["animation_full"], self.full_button)
+        attach(helptext.SETTINGS["view_full"], self.full_button)
         # a logged flight: its numbers and those of the simulation beside it
         self.ghost_line = ttk.Label(self.viewer, style="Muted.TLabel", anchor="w")
         self.ghost_line.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(px(self, XS), 0))
@@ -216,7 +216,7 @@ class AnimationTab(ttk.Frame):
 
     def _stamp_of(self, report):
         try:
-            return os.path.getmtime(os.path.join(report.folder, animation.FILE))
+            return os.path.getmtime(os.path.join(report.folder, viewdata.FILE))
         except OSError:
             return None
 
@@ -362,7 +362,7 @@ class AnimationTab(ttk.Frame):
     # --- loading -------------------------------------------------------------
 
     def _load(self, report, stamp):
-        flight = report.animation()
+        flight = report.view_data()
         vehicle = report.replay().vehicle()
         low = self.graphics["quality"] == "low"
         made = scene.Scene(flight, vehicle, sides=12 if low else 24,
@@ -420,7 +420,7 @@ class AnimationTab(ttk.Frame):
     def _show_viewer(self):
         self.message.grid_remove()
         self.viewer.grid(row=2, column=0, sticky="nsew")
-        flight = self.scene.animation
+        flight = self.scene.view_data
         if self.external is not None:
             self.title.configure(text=self.external[1])
             self.back.configure(text="Back to Review" if self.back_to else "Back to the report")
@@ -590,7 +590,7 @@ class AnimationTab(ttk.Frame):
         speed.grid(row=0, column=6, padx=(px(self, S), 0))
         speed.bind("<<ComboboxSelected>>", lambda e: (self.speed.set(speed.get()),
                                                       window.focus_set()))
-        attach(helptext.SETTINGS["animation_speed"], speed)
+        attach(helptext.SETTINGS["view_speed"], speed)
         window.bind("<space>", lambda e: self.space(e.widget))
         window.bind("<Left>", lambda e: self.arrow(-1, e.widget))
         window.bind("<Right>", lambda e: self.arrow(1, e.widget))
@@ -685,7 +685,7 @@ class AnimationTab(ttk.Frame):
 
     def _mark(self):
         """Pick out in the list the last thing to have happened."""
-        events = self.scene.animation.events
+        events = self.scene.view_data.events
         latest = None
         for index, event in enumerate(events):
             if event["t"] <= self.time + 1e-6:
@@ -706,7 +706,7 @@ class AnimationTab(ttk.Frame):
         if self.scene is None or index is None or index == self._marked:
             return
         self._marked = index
-        self._move(self.scene.animation.events[index]["t"], mark=False)
+        self._move(self.scene.view_data.events[index]["t"], mark=False)
 
     def _scrubbed(self, value):
         if self.scene is not None and not self._sliding:
@@ -778,10 +778,10 @@ class AnimationTab(ttk.Frame):
         if self.scene is not None:  # smoothing is fixed when a drawing surface is made
             vehicle = (self.external[0] if self.external is not None
                        else self.report.replay().vehicle())
-            self.scene = scene.Scene(self.scene.animation, vehicle,
+            self.scene = scene.Scene(self.scene.view_data, vehicle,
                                      sides=12 if quality == "low" else 24,
                                      physics=quality == "high",
-                                     ghost=self.scene.ghost_animation)
+                                     ghost=self.scene.ghost_data)
             self.bar = hud.Bar(self.scene)
             self._make_view()
 

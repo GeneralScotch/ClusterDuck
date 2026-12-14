@@ -924,16 +924,16 @@ def load_vehicle(args):
     return rocket, vehicle
 
 
-def animate(target):
+def make_view(target):
     """Fly the median run of a finished study again, for its animation."""
-    from . import animation
+    from . import viewdata
 
     def progress(part):
         print(f"  Animating: {100 * part:.0f} %", flush=True)
 
     print(f"  {safety.TITLE}: {safety.SHORT}")
     try:
-        path = animation.create(target, progress, say=lambda text: print(f"  {text}", flush=True))
+        path = viewdata.create(target, progress, say=lambda text: print(f"  {text}", flush=True))
     except (OrkError, ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     print(f"  Animation: {os.path.abspath(path)}")
@@ -983,7 +983,7 @@ def _main(argv):
             print(f"  {parallel.memory_note()}")
         return 0
     if args.animate:
-        return animate(args.animate)
+        return make_view(args.animate)
     if args.demo:
         args.design = args.design or os.path.join(ROOT, "examples", "demo_cluster.ork")
     if args.update_motors is not None:

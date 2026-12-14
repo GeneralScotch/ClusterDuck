@@ -21,8 +21,8 @@ from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
-from . import animation, evidence, ohduck, review, searchpack
-from .flightlog.eventset import sim_from_animation
+from . import viewdata, evidence, ohduck, review, searchpack
+from .flightlog.eventset import sim_from_view
 from .replay import Replay
 from .weather import describe as weather_line
 
@@ -34,8 +34,8 @@ FAR_OFF = 3.0        # standard deviations: further than this, a run does not gi
 GPS_GAP = 15.0       # s: the last GPS fix must be this near the landing to say where it came down
 MARKED = "marked"    # the key of what is marked, where it is none of the ready-made failures
 TOKEN = "review"     # ties the saved files of a flown comparison together
-FLIGHT, ANIMATION, DATA = "flight.json", "animation.npz", "replay.npz"
-FILES = (FLIGHT, ANIMATION, DATA)
+FLIGHT, VIEW_FILE, DATA = "flight.json", "animation.npz", "replay.npz"
+FILES = (FLIGHT, VIEW_FILE, DATA)
 
 
 # --- the run that fits best ---------------------------------------------------------------------
@@ -299,7 +299,7 @@ def save_flight(folder, flight):
     """Write a comparison with a search into a folder (FILES). Raises ValueError or OSError."""
     if flight.source is None or flight.vehicle is None:
         raise ValueError("this search has no design to save the comparison with")
-    flight.animation.save(os.path.join(folder, ANIMATION), TOKEN)
+    flight.view_data.save(os.path.join(folder, VIEW_FILE), TOKEN)
     Replay(flight.source, list(flight.vehicle.curves), flight.settings,
            {}).save(os.path.join(folder, DATA), TOKEN)
     spread = dict(flight.spread or {})
@@ -323,12 +323,12 @@ def load_flight(folder):
         warnings = [str(n) for n in values["warnings"]]
     except (KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"the comparison saved with the review could not be read: {exc}") from exc
-    a = animation.Animation.load(os.path.join(folder, ANIMATION), TOKEN)
+    a = viewdata.ViewData.load(os.path.join(folder, VIEW_FILE), TOKEN)
     replay = Replay.load(os.path.join(folder, DATA), TOKEN)
-    series = review.series_of_animation(a, "Simulation",
+    series = review.series_of_view(a, "Simulation",
                                         getattr(replay.settings, "rail_length", None))
     series.begins = begins
-    flight = review.SimFlight(title, ORIGIN, a, series, sim_from_animation(a.events),
+    flight = review.SimFlight(title, ORIGIN, a, series, sim_from_view(a.events),
                               replay.settings, spread, notes, warnings, replay.vehicle())
     flight.source = replay.source
     return flight

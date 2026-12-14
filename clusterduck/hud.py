@@ -58,16 +58,16 @@ def short_name(event, meta):
     return _NAMES.get(kind)
 
 
-def timeline(animation, body, left):
+def timeline(view_data, body, left):
     """The events of one body's story, as (t, name, how much it matters). The story of a stage
     that has left begins with that of the rocket it was part of, up to the time it left."""
     found = []
-    for event in animation.events:
+    for event in view_data.events:
         if body == 0:
             mine = event["body"] == 0 or event["kind"] == "separation"
         else:
             mine = event["body"] == body or (event["body"] == 0 and event["t"] <= left + 1e-9)
-        named = short_name(event, animation.meta) if mine else None
+        named = short_name(event, view_data.meta) if mine else None
         if named is None:
             continue
         if any(name == named[0] and event["t"] - t <= MERGED for t, name, _ in found):
@@ -164,15 +164,15 @@ class Bar:
 
     def __init__(self, scene):
         self.playback = scene.playback
-        animation = self.animation = scene.animation
-        self.meta = animation.meta
-        speeds = np.linalg.norm(np.nan_to_num(np.asarray(animation.vel, float)), axis=1)
+        view_data = self.view_data = scene.view_data
+        self.meta = view_data.meta
+        speeds = np.linalg.norm(np.nan_to_num(np.asarray(view_data.vel, float)), axis=1)
         self.fastest = max(float(speeds.max(initial=0.0)), 1.0)
-        self.highest = max(float(np.nan_to_num(animation.pos[:, 2]).max(initial=0.0)), 1.0)
-        self.stories = {k: timeline(animation, k, self.playback.left[k])
+        self.highest = max(float(np.nan_to_num(view_data.pos[:, 2]).max(initial=0.0)), 1.0)
+        self.stories = {k: timeline(view_data, k, self.playback.left[k])
                         for k in self.playback.bodies}
         self.dead = {}  # motor -> when it was found not to light
-        for event in animation.events:
+        for event in view_data.events:
             if event["kind"] in ("failed", "held"):
                 for number in event["motors"]:
                     self.dead.setdefault(number - 1, float(event["t"]))
@@ -288,7 +288,7 @@ class Bar:
         radius = parts["radius"]
         across = int(2 * radius) + 4
         # about the body's own axis: a side booster's is not the rocket's
-        axis_y, axis_z = self.animation.drop_cg[pose.body - 1][1:] if pose.body else (0.0, 0.0)
+        axis_y, axis_z = self.view_data.drop_cg[pose.body - 1][1:] if pose.body else (0.0, 0.0)
         place = {m: (motors[m]["y"] - float(axis_y), motors[m]["z"] - float(axis_z))
                  for m in shown}
         reach = max(math.hypot(*place[m]) + motors[m]["radius"] for m in shown)

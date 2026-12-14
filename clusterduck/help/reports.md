@@ -8,7 +8,7 @@ A report folder holds `report.html` (the same report for your web browser), ever
 
 - **Results:** a line saying how many things to check (click it for the list), the headline numbers as cards, and the other results below them.
 - **Charts:** step through them with the arrows or the left and right arrow keys.
-- **3D view:** a typical flight of the report replayed in 3D. See [The 3D view](help:animation).
+- **3D view:** a typical flight of the report replayed in 3D. See [The 3D view](help:view).
 - **Rocket:** the design, its mass, CG and CP, and the motors.
 - The report's worst runs and per-run data, and a way to open the whole report in your browser.
 

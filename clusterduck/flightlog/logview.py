@@ -1,4 +1,4 @@
-"""A logged flight as an animation.Animation, so that the 3D view draws it as it draws a
+"""A logged flight as a viewdata.ViewData, so that the 3D view draws it as it draws a
 simulated one.
 
 A log knows where the rocket was (height from the barometer, and the ground track if there is
@@ -20,7 +20,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..animation import ENDED, FLYING, LANDED, NOSE_FIRST, nose_along
+from ..viewdata import ENDED, FLYING, LANDED, NOSE_FIRST, nose_along
 from . import attitude
 
 STEP = 0.04            # s between frames
@@ -94,11 +94,11 @@ def _end(series, template, warp):
     return max(end, 1.0)
 
 
-def animation_of_log(series, template, pairing=None, log=None, nose="auto"):
+def view_of_log(series, template, pairing=None, log=None, nose="auto"):
     """(the animation of the logged flight, notes on what in it is not from the log).
 
     series: the log's review.Series (time since liftoff, height, east, north); template: the
-    animation.Animation of the simulated flight; pairing: which logged events are which of the
+    viewdata.ViewData of the simulated flight; pairing: which logged events are which of the
     simulation's. log: the FlightLog, whose gyros turn the rocket if it has them (attitude.py);
     nose: which of its axes points at the nose ('auto', '+x' ... '-z'), or 'ignore' to leave the
     gyros alone. Raises ValueError if the log has no height."""

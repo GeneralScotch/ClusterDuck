@@ -206,14 +206,14 @@ class Report:
             raise ValueError(MISSING)
         return Replay.load(path, self.data_token)
 
-    def animation(self):
+    def view_data(self):
         """The animation made of this study. Raises ValueError if there is none."""
-        from .animation import FILE, Animation
+        from .viewdata import FILE, ViewData
 
         path = os.path.join(self.folder, FILE)
         if not os.path.isfile(path):
             raise ValueError("no animation has been made of this report yet")
-        return Animation.load(path, self.data_token)
+        return ViewData.load(path, self.data_token)
 
     def table(self, title, index=0):
         """(header, rows) of a table in the named section, or None."""

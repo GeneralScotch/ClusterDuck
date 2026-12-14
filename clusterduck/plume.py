@@ -203,15 +203,15 @@ class _Flame:
 class Exhaust:
     """The flames and smoke of a saved flight, worked out once and then asked frame by frame."""
 
-    def __init__(self, animation, playback):
-        self.a, self.p = animation, playback
-        self.motors = animation.meta["motors"]
-        self.site = float(animation.meta.get("altitude", 0.0))
-        thrust = np.asarray(animation.thrust, float).reshape(len(playback.t), -1)
+    def __init__(self, view_data, playback):
+        self.a, self.p = view_data, playback
+        self.motors = view_data.meta["motors"]
+        self.site = float(view_data.meta.get("altitude", 0.0))
+        thrust = np.asarray(view_data.thrust, float).reshape(len(playback.t), -1)
         self.thrust = thrust
         self.usual = np.array([_usual(thrust[:, m]) for m in range(thrust.shape[1])])
         self.kinds = [propellant(m["name"]) for m in self.motors]
-        self._winds(animation)
+        self._winds(view_data)
         self._lay()
 
     # --- the wind ------------------------------------------------------------

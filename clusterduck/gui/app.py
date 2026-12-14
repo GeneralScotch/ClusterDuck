@@ -13,7 +13,6 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import helptext, safety
 from . import jobs, prefs, recent, saved, theme
-from .animation_tab import AnimationTab
 from .header import Header
 from .help_window import HelpWindow
 from .ohduck_tab import OhDuckTab
@@ -23,6 +22,7 @@ from .safety_dialog import SafetyDialog
 from .setup_space import SetupSpace
 from .theme import px
 from .tooltip import attach
+from .view_tab import ViewTab
 from .site_dialog import SiteDialog, SiteEditor
 from .weather_dialog import WeatherDialog
 
@@ -60,7 +60,7 @@ class App(tk.Tk):
             self.new_link.pack(side="left", padx=(8, 0))
             self.new_link.bind("<Button-1>", lambda e: self.show_help("start"))
 
-        self.design = self.simulate = self.reports = self.animation = self.header = None
+        self.design = self.simulate = self.reports = self.view_tab = self.header = None
         self.ohduck = self.review = None
         # the strip first: the run's progress bar in it is the Settings page's
         self.header = Header(self)
@@ -70,8 +70,8 @@ class App(tk.Tk):
         self.spaces.pack(fill="both", expand=True)
         self.setup = SetupSpace(self.spaces, self)  # makes .design and .simulate
         self.reports = ReportsTab(self.spaces, self)
-        self.animation = AnimationTab(self.reports.pages, self)
-        self.reports.add_view(self.animation)
+        self.view_tab = ViewTab(self.reports.pages, self)
+        self.reports.add_view(self.view_tab)
         self.ohduck = OhDuckTab(self.spaces, self)
         self.review = ReviewTab(self.spaces, self)
         self.spaces.add(self.setup, text="  1  Set up  ")
@@ -153,10 +153,10 @@ class App(tk.Tk):
     def show_reports(self):
         self.spaces.select(self.reports)
 
-    def show_animation(self):
+    def show_view(self):
         """The 3D view: a page of the report open in Results."""
         self.spaces.select(self.reports)
-        self.reports.pages.select(self.animation)
+        self.reports.pages.select(self.view_tab)
 
     def show_ohduck(self):
         self.spaces.select(self.ohduck)
@@ -175,7 +175,7 @@ class App(tk.Tk):
     def on_view(self):
         """Whether the 3D view is what is showing."""
         return (self.spaces.select() == str(self.reports)
-                and self.reports.pages.select() == str(self.animation))
+                and self.reports.pages.select() == str(self.view_tab))
 
     def show_report(self, path):
         self.reports.refresh()
@@ -187,13 +187,13 @@ class App(tk.Tk):
         space = self.spaces.select()
         if not self.on_view():
             # hiding a space does not tell the pages inside it, so the replay is stopped here
-            self.animation.pause()
+            self.view_tab.pause()
         if space == str(self.setup):
             self.design.reload_if_changed()  # rocket overrides may have been edited
         elif space == str(self.reports):
             self.reports.refresh()
             if self.on_view():
-                self.animation.refresh()
+                self.view_tab.refresh()
         elif space == str(self.ohduck):
             self.ohduck.refresh()
         elif space == str(self.review):
@@ -211,7 +211,7 @@ class App(tk.Tk):
         if space == str(self.setup):
             return helptext.TAB_TOPICS[self.setup.topic]
         if space == str(self.reports):
-            return helptext.TAB_TOPICS["animation" if self.on_view() else "reports"]
+            return helptext.TAB_TOPICS["view" if self.on_view() else "reports"]
         if space == str(self.ohduck):
             return helptext.TAB_TOPICS["ohduck"]
         if space == str(self.review):
@@ -295,7 +295,7 @@ class App(tk.Tk):
 
         view = tk.Menu(self, tearoff=False)
         pages = (("Set up", self.show_setup), ("Results", self.show_reports),
-                 ("Recover: OhDuck!", self.show_ohduck), ("3D view", self.show_animation),
+                 ("Recover: OhDuck!", self.show_ohduck), ("3D view", self.show_view),
                  ("Review", self.show_review))
         for number, (label, action) in enumerate(pages, start=1):
             view.add_command(label=label, accelerator=f"Ctrl+{number}",
@@ -327,7 +327,7 @@ class App(tk.Tk):
         keys = {"<Control-o>": self.open_design, "<Control-r>": self.run_simulation,
                 "<Control-s>": self.save_simulation, "<Control-l>": self.load_simulation,
                 "<Control-Key-1>": self.show_setup, "<Control-Key-2>": self.show_reports,
-                "<Control-Key-3>": self.show_ohduck, "<Control-Key-4>": self.show_animation,
+                "<Control-Key-3>": self.show_ohduck, "<Control-Key-4>": self.show_view,
                 "<Control-Key-5>": self.show_review,
                 "<Control-d>": self.toggle_dark}
         self.bind_all("<F1>", lambda e: self.show_help())
@@ -341,15 +341,15 @@ class App(tk.Tk):
     def _arrow(self, by, widget):
         if self.grab_current() is None and self.spaces.select() == str(self.reports):
             self.reports.arrow(by, widget)
-        elif self._on_animation(widget):
-            self.animation.arrow(by, widget)
+        elif self._view_has_keys(widget):
+            self.view_tab.arrow(by, widget)
 
     def _space(self, widget):
         """Play or pause the animation."""
-        if self._on_animation(widget):
-            self.animation.space(widget)
+        if self._view_has_keys(widget):
+            self.view_tab.space(widget)
 
-    def _on_animation(self, widget):
+    def _view_has_keys(self, widget):
         """Whether a key was pressed in this window with the 3D view showing."""
         top = getattr(widget, "winfo_toplevel", None)
         return self.grab_current() is None and self.on_view() and (top is None or top() is self)
@@ -516,7 +516,7 @@ class App(tk.Tk):
                 "Search pack being made", "Stop making the search pack and close?", parent=self):
             return
         self.ohduck.close()
-        self.animation.cancel()
+        self.view_tab.cancel()
         self.destroy()
 
     def destroy(self):

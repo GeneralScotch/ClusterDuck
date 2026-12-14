@@ -1351,9 +1351,9 @@ class OhDuckTab(ttk.Frame):
 
         def done(result):
             flight, land = result
-            self.app.animation.show_flight(flight, copy.vehicle, land,
+            self.app.view_tab.show_flight(flight, copy.vehicle, land,
                                            f"{copy.name}: {copy.case().name}")
-            self.app.show_animation()
+            self.app.show_view()
 
         self._start("Flying the run that fits best", work, done)
 

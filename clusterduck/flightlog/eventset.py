@@ -47,8 +47,8 @@ def sim_from_timeline(timeline):
     return out
 
 
-def sim_from_animation(events):
-    """The events of an animation.Animation.events (a list of dicts)."""
+def sim_from_view(events):
+    """The events of an viewdata.ViewData.events (a list of dicts)."""
     out = [SimEvent("liftoff", "liftoff", "Liftoff", 0.0)]
     counts = {}
     for event in events:

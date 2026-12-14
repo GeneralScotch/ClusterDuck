@@ -77,7 +77,7 @@ Each part has its colour. The thick outline holds half the runs, the next 80 % a
 
 - **Export maps…** writes the offline page, KML and GPX of what is on screen.
 - **Save incident record** keeps them, with what you marked and saw, in a dated folder in the design's results folder. When you find a part, add it and save again: the wind your find points to is then remembered for this site, and a box above the timeline can apply it to later searches. It is off unless you tick it.
-- **Best flight in 3D** plays the run that fits best in the [3D view](help:animation).
+- **Best flight in 3D** plays the run that fits best in the [3D view](help:view).
 
 ## What it leaves out
 
