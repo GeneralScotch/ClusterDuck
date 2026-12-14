@@ -60,14 +60,14 @@ SETTINGS = {
                  "it means little near the pad. Usual value 10 m/s.",
     "drag_sigma": "How unsure the drag estimate is: each run's drag is scaled by a random amount "
                   "of this size (1 standard deviation). 0 leaves it as estimated. It widens the "
-                  "spread of heights and landings.",
+                  "spread of heights and landings. Usual value 16.",
     "normal_sigma": "How unsure the force that steadies and turns the rocket is, as a share of it. "
                     "It widens the spread of tilt and of how far the rocket turns into the wind.",
-    "mass_sigma": "How unsure the mass without motors is. Small if the rocket was weighed.",
+    "mass_sigma": "How unsure the mass without motors is. Small if the rocket was weighed. Usual value 1.",
     "cg_sigma": "How unsure the balance point without motors is, in millimetres. It changes the "
                 "static margin from run to run.",
-    "density_sigma": "How unsure the air density on the day is: temperature and pressure.",
-    "rail_sigma": "How far the rail's angle may be from the one set, in degrees.",
+    "density_sigma": "How unsure the air density on the day is: temperature and pressure. Usual value 1.",
+    "rail_sigma": "How far the rail's angle may be from the one set, in degrees. Usual value 1.",
     "chute_sigma": "How unsure the parachutes' and streamers' drag is. It widens descent times "
                    "and where the rocket lands.",
     "max_ascent": "How long a climb is followed when the study stops at apogee. A flight still "
@@ -108,9 +108,9 @@ SETTINGS = {
     "noise_tau": "How quickly that wobble changes, in milliseconds. A longer time gives "
                  "slower swings. Usual value 30.",
     "impulse_sigma": "How much the total impulse differs from motor to motor, as a "
-                     "percentage. Usual value 3.",
+                     "percentage. Usual value 3.8, as repeat motor tests found.",
     "burn_sigma": "How much the burn time differs from motor to motor, as a percentage. "
-                  "Usual value 3.",
+                  "Usual value 9.2, as repeat motor tests found.",
     "misalign": "How far each motor's thrust may point away from the rocket's axis, as a "
                 "standard deviation per axis in degrees. 0 means none.",
     # Rocket overrides
@@ -125,6 +125,10 @@ SETTINGS = {
     "base_drag_cut": "Takes the area of each burning motor off the drag at the rocket's "
                      "base, which gives higher apogees. Off, the base drags in full under "
                      "thrust, as in OpenRocket.",
+    "airframe_drag": "Under an open parachute or streamer, adds the drag of the airframe hanging "
+                     "below it, as if it tumbled. Descents are slower and drift longer. Off, only "
+                     "the canopies drag, as in OpenRocket. Flights compared so far fit better with "
+                     "it on some rockets and worse on others.",
     # Recovery
     "delay_sigma": "Scatter of the time from burnout to the ejection charge, in the units "
                    "chosen below. 0 means every charge fires on its rated delay.",
@@ -144,7 +148,8 @@ SETTINGS = {
     "wind_from": "The compass direction the wind blows from (270 is a west wind). Blank means "
                  "the design's, or 270.",
     "wind_sigma": "How much the wind speed differs from run to run, in m/s. With levels or a "
-                  "forecast the whole profile is shifted. 0 means none.",
+                  "forecast the whole profile is shifted. 0 means none. Blank means 1.5, or none with a "
+                  "forecast ensemble, whose members already differ.",
     "wind_dir_sigma": "How much the wind direction differs from run to run, in degrees. "
                       "0 means none.",
     "turbulence": "Gusts, as a percentage of the average wind (basic) or of the wind at "
@@ -345,12 +350,13 @@ def settings_list():
     for entry in jobs.FIELDS:
         groups.setdefault(entry.group, []).append((entry.label, SETTINGS.get(entry.key, "")))
     extras = {"Monte Carlo": ("breakdown", "sweep", "sweep_levels"), "Ignition": ("fail_motor",),
-              "Rocket overrides": ("no_saved_calibration", "base_drag_cut"),
+              "Rocket overrides": ("no_saved_calibration", "base_drag_cut", "airframe_drag"),
               "Recovery": ("descent", "search_pack", "terrain")}
     labels = {"breakdown": "Compare the sources of scatter", "sweep": "Sweep ignition scatter",
               "sweep_levels": "Sweep levels", "fail_motor": "Motors forced to fail",
               "no_saved_calibration": "Ignore mass and CG saved by OpenRocket",
               "base_drag_cut": jobs.LABELS["base_drag_cut"],
+              "airframe_drag": jobs.LABELS["airframe_drag"],
               "descent": "Fly the descent", "search_pack": "Make a search pack too",
               "terrain": "Land on the real terrain"}
     for group, keys in extras.items():

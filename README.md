@@ -294,7 +294,7 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--ignition-sigma MSEC` | ignition scatter | 50 ms |
 | `--ignition-dist` | `normal`, `uniform`, `exponential`, `lognormal` | normal |
 | `--noise PCT` / `--noise-tau MSEC` | random noise on each thrust curve | 5 % / 30 ms |
-| `--impulse-sigma PCT`, `--burn-sigma PCT` | motor-to-motor total impulse and burn time | 3 %, 3 % |
+| `--impulse-sigma PCT`, `--burn-sigma PCT` | motor-to-motor total impulse and burn time | 3.8 %, 9.2 % |
 | `--fail-prob PCT` | chance each motor does not light | 0 % |
 | `--fail-motor N` | force motor N to fail (what-if) | |
 | `--misalign DEG` | thrust misalignment | 0 |
@@ -308,10 +308,11 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
 | `--airstart-max-tilt DEG` | such a motor is not lit if the rocket is tilted more than this from vertical | 0 (no limit) |
 | `--separation-sigma MSEC` | scatter of the delay before a stage separates | 0 |
 | `--weather` | weather model (see [Weather](#weather)) | auto |
-| `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | from the .ork, else 2 m/s from the west with no gusts |
+| `--wind`, `--wind-from`, `--wind-sigma`, `--turbulence` | basic wind | from the .ork, else 2 m/s from the west with no gusts; speed scattered by 1.5 m/s (not with a forecast ensemble) |
 | `--rail-length`, `--rail-angle`, `--rail-azimuth` | launch rail, and the way it leans | from the .ork, else 1 m vertical |
 | `--base-drag-cut` | less base drag while motors burn (see [Limits](#limits)) | off |
-| `--drag-sigma`, `--normal-sigma`, `--mass-sigma`, `--density-sigma`, `--chute-sigma` (PCT), `--cg-sigma MM`, `--rail-sigma DEG` | run-to-run uncertainty of the model itself | 0 |
+| `--airframe-drag` | under a parachute, count the drag of the airframe hanging below it | off |
+| `--drag-sigma`, `--normal-sigma`, `--mass-sigma`, `--density-sigma`, `--chute-sigma` (PCT), `--cg-sigma MM`, `--rail-sigma DEG` | run-to-run uncertainty of the model itself | drag 16, mass 1, density 1, rail 1; others 0 |
 | `--max-ascent S` | longest ascent followed when the study stops at apogee | 120 s |
 | `--lat`, `--lon` or `--site` | launch site, with any weather model | the .ork's site |
 | `--rail-travel M` | distance the rocket is actually held | rail length less the height of the aft lug above the tail |

@@ -50,6 +50,13 @@ def _and(items):
     return " and ".join(filter(None, (", ".join(items[:-1]), items[-1])))
 
 
+# How much motors, drag, mass, air and wind were found to differ from what was expected of them,
+# one standard deviation, from published tests and fits (not from ClusterDuck's own comparisons
+# with flights). The options' units: per cent, degrees and m/s.
+MEASURED_SPREADS = {"impulse-sigma": 3.8, "burn-sigma": 9.2, "drag-sigma": 16.0, "mass-sigma": 1.0,
+                    "density-sigma": 1.0, "rail-sigma": 1.0, "wind-sigma": 1.5}
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="python -m clusterduck",
@@ -115,10 +122,13 @@ def build_parser():
     g.add_argument("--separation-sigma", type=float, default=0.0, metavar="MSEC",
                    help="scatter of the delay between the event that separates a stage and its "
                         "separation, in milliseconds")
-    g.add_argument("--impulse-sigma", type=float, default=3.0, metavar="PCT",
-                   help="scatter of each motor's total impulse, percent standard deviation (default 3)")
-    g.add_argument("--burn-sigma", type=float, default=3.0, metavar="PCT",
-                   help="scatter of each motor's burn time, percent standard deviation (default 3)")
+    g.add_argument("--impulse-sigma", type=float, default=MEASURED_SPREADS["impulse-sigma"],
+                   metavar="PCT",
+                   help="scatter of each motor's total impulse, percent standard deviation "
+                        "(default 3.8)")
+    g.add_argument("--burn-sigma", type=float, default=MEASURED_SPREADS["burn-sigma"], metavar="PCT",
+                   help="scatter of each motor's burn time, percent standard deviation "
+                        "(default 9.2)")
     g.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                    help="random noise on each thrust curve, percent standard deviation")
     g.add_argument("--noise-tau", type=float, default=30.0, metavar="MSEC",
@@ -133,8 +143,9 @@ def build_parser():
             ("density-sigma", "PCT", "air density, per cent"),
             ("rail-sigma", "DEG", "rail angle, degrees"),
             ("chute-sigma", "PCT", "parachute and streamer drag, per cent")):
-        g.add_argument(f"--{name}", type=float, default=0.0, metavar=metavar,
-                       help=f"run-to-run uncertainty of the {what} (default 0)")
+        value = MEASURED_SPREADS.get(name, 0.0)
+        g.add_argument(f"--{name}", type=float, default=value, metavar=metavar,
+                       help=f"run-to-run uncertainty of the {what} (default {value:g})")
     g.add_argument("--no-breakdown", action="store_true",
                    help="skip the one-source-at-a-time comparison")
     g.add_argument("--sweep", type=float, nargs="*", metavar="MSEC",
@@ -157,7 +168,9 @@ def build_parser():
     g.add_argument("--wind", type=float, metavar="M/S", help="mean wind speed, m/s")
     g.add_argument("--wind-from", type=float, metavar="DEG",
                    help="compass degrees the wind blows from (default: the design's, or 270, west)")
-    g.add_argument("--wind-sigma", type=float, metavar="M/S", default=0.0, help="run-to-run wind speed scatter, m/s")
+    g.add_argument("--wind-sigma", type=float, metavar="M/S",
+                   help="run-to-run wind speed scatter, m/s (default 1.5, or none with a forecast "
+                        "ensemble, whose members already differ)")
     g.add_argument("--wind-dir-sigma", type=float, metavar="DEG", default=0.0, help="run-to-run direction scatter, deg")
     g.add_argument("--turbulence", type=float, metavar="PCT",
                    help="gusts as a percentage of mean wind (default: with basic weather the "
@@ -261,6 +274,9 @@ def build_parser():
     g.add_argument("--base-drag-cut", action="store_true",
                    help="lower the base drag while motors burn, by the area of each burning "
                         "motor, as ClusterDuck did before; OpenRocket does not")
+    g.add_argument("--airframe-drag", action="store_true",
+                   help="under an open parachute or streamer, add the drag of the airframe hanging "
+                        "below it, as if it tumbled; OpenRocket leaves it out")
     g.add_argument("--no-saved-calibration", action="store_true",
                    help="ignore mass/CG stored in the saved OpenRocket simulation")
     g.add_argument("--aoa-limit", type=float, default=10.0, metavar="DEG",
@@ -402,7 +418,8 @@ def make_settings(args, rocket):
         impulse_sigma=args.impulse_sigma / 100, burn_sigma=args.burn_sigma / 100,
         noise_sigma=args.noise / 100, noise_tau=args.noise_tau / 1000, misalign_deg=args.misalign,
         wind=pick(args.wind, "wind", 2.0), wind_from=pick(args.wind_from, "wind_from", 270.0),
-        wind_sigma=args.wind_sigma, wind_dir_sigma=args.wind_dir_sigma, turbulence=turbulence,
+        wind_sigma=MEASURED_SPREADS["wind-sigma"] if args.wind_sigma is None else args.wind_sigma,
+        wind_dir_sigma=args.wind_dir_sigma, turbulence=turbulence,
         altitude=pick(args.altitude, "altitude", 0.0),
         rail_length=pick(args.rail_length, "rail_length", 1.0), rail_travel=args.rail_travel,
         rail_angle=pick(args.rail_angle, "rail_angle", 0.0),
@@ -410,7 +427,7 @@ def make_settings(args, rocket):
         aoa_limit=args.aoa_limit, aoa_min_speed=args.min_speed,
         descent=not args.no_descent and bool(rocket.recovery),
         delay_sigma=args.delay_sigma, delay_units=args.delay_units, delay_dist=args.delay_dist,
-        charge_fail=args.charge_fail / 100, base_drag_cut=args.base_drag_cut,
+        charge_fail=args.charge_fail / 100, base_drag_cut=args.base_drag_cut, airframe_drag=args.airframe_drag,
         max_time=args.max_ascent,
         drag_sigma=args.drag_sigma / 100, normal_sigma=args.normal_sigma / 100,
         mass_sigma=args.mass_sigma / 100, cg_sigma=args.cg_sigma / 1000,
@@ -437,6 +454,8 @@ def flight_settings(args, rocket, vehicle, folder, say=None):
                              "check --rail-length or set --rail-travel")
     if weather_model(args, rocket) == "advanced":
         advanced_weather(args, rocket, settings, folder, vehicle.warnings, say)
+    if args.wind_sigma is None and settings.weather is not None and settings.weather.members > 1:
+        settings.wind_sigma = 0.0  # the members already differ: more would count it twice
     if args.rail_azimuth is None and rocket.conditions.get("into_wind"):
         bearing = pad_wind_from(settings)  # known only once the weather is
         if bearing is not None:
@@ -557,6 +576,8 @@ def ignored_options(args, model):
 
 # the range ClusterDuck is being validated over (docs/VALIDATION_PLAN.md of the developer files)
 CHECKED_MACH, BASELINE_MACH, CHECKED_ALTITUDE = 1.5, 3.5, 14000.0
+POLISHED = 2e-6  # m, the roughness of OpenRocket's "polished" finish
+CLOSE_MARGIN = 1.5  # calibres: below this a CP 1 calibre further forward matters
 
 
 def weakest_margin(vehicle):
@@ -601,6 +622,15 @@ def domain_warnings(vehicle, study):
                    "tumbles is being checked, but where it goes afterwards is indicative only")
     if any(segment.chain for segment in vehicle.rocket.segments):
         out.append("side boosters and pods have not been checked against any flight")
+    parts = [*vehicle.rocket.segments, *vehicle.rocket.fins]
+    if any(part.roughness <= POLISHED for part in parts):
+        out.append("the design's surface finish is polished or smoother, which painted rockets "
+                   "seldom are; if this one is painted, set the real finish or the apogee may read high")
+    margin = vehicle.static_summary()["liftoff"]["margin"]
+    if margin < CLOSE_MARGIN:
+        out.append(f"the static margin of {margin:.2f} calibres may be overstated: below Mach 0.8 "
+                   "wind tunnel tests on two models put the CP up to about 1 calibre further "
+                   "forward than ClusterDuck does")
     if not all(part in vehicle.mass_source for part in ("dry mass set by you", "dry CG set by you")):
         out.append("mass and CG are worked out from the design, not measured; weigh and balance "
                    "the rocket and give them (--dry-mass, --dry-cg)")
@@ -865,6 +895,13 @@ def recovery_warnings(rocket, study):
                 why = (f": it is set to open at {device.deploy_altitude:g} m, above the highest "
                        f"apogee of {highest:.0f} m")
         out.append(f"'{device.name}' never opened in any run{why}")
+    if not study.settings.airframe_drag \
+            and any(first is not main and first.stage == main.stage and main.deploy_event == "altitude"
+           and first.deploy_event not in ("altitude", "never")
+           for main in rocket.recovery for first in rocket.recovery):
+        out.append("descent under a drogue may be predicted too fast, so drift too short: the drag "
+                   "of the airframe itself is left out unless you ask for it (--airframe-drag), and "
+                   "some rockets were seen to fall much slower than predicted")
     fast = int(np.sum(np.nan_to_num(m["max_deploy_speed"][1:]) > rocket.recovery_speed_warning))
     if fast:
         out.append(f"{fast} of {len(landing)} runs deployed a recovery device faster than "

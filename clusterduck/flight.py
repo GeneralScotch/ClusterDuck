@@ -734,7 +734,13 @@ class Batch:
         """Add up the drag of the devices open on the body of the rows."""
         on_board = self.has(self.dev_stage) & ~self.lost_nose
         out = self.deployed & on_board
-        self.cda_now = np.where(rows, (out * self.cda_eff).sum(axis=1), self.cda_now)
+        cda = (out * self.cda_eff).sum(axis=1)
+        if self.s.airframe_drag:  # the airframe hangs under the canopy, broadside on
+            body = np.zeros(self.B)
+            for mask in np.unique(self.mask[rows]):
+                body[self.mask == mask] = self.v.stack(mask).own_tumble_cda()
+            cda = cda + out.any(axis=1) * body
+        self.cda_now = np.where(rows, cda, self.cda_now)
         self.open_now = np.where(rows, out.any(axis=1), self.open_now)
         self.damaged_now = np.where(rows, (out & (self.pins.drag < DAMAGED_BELOW)).any(axis=1),
                                     self.damaged_now)

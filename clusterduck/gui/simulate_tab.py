@@ -238,7 +238,9 @@ class SimulateTab(ttk.Frame):
                     row=frame.grid_size()[1], column=0, columnspan=3)
         self._check(frame, "base_drag_cut", jobs.LABELS["base_drag_cut"],
                     row=frame.grid_size()[1], column=0, columnspan=3)
-        self._keys["Rocket overrides"] += ["no_saved_calibration", "base_drag_cut"]
+        self._check(frame, "airframe_drag", jobs.LABELS["airframe_drag"],
+                    row=frame.grid_size()[1], column=0, columnspan=3)
+        self._keys["Rocket overrides"] += ["no_saved_calibration", "base_drag_cut", "airframe_drag"]
 
         frame = groups["Recovery"]
         self._check(frame, "descent", "Fly the descent under the design's parachutes",
