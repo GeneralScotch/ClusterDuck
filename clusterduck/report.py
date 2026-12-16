@@ -24,7 +24,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Circle, Polygon
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from . import chartdata, parallel, replay, safety, siteimage
+from . import chartdata, community_sites, parallel, replay, safety, siteimage
 from .chartdata import (REGIMES, SUPERSONIC_MACH, TRANSONIC_MACH, ChartData, Face, Landing,
                         worst_run)
 from .files import VIEWS, Layers, apply_view
@@ -1452,6 +1452,9 @@ def _setting_rows(s):
         if getattr(s, key) in (None, 0.0):  # not used, or as for the pad
             skip.add(key)
     rows = [(k.replace("_", " "), getattr(s, k)) for k in s.__dataclass_fields__ if k not in skip]
+    listed = community_sites.report_line(s.site)
+    if listed:
+        rows.append(("launch site", listed))
     return rows + ([("weather", "basic")] if s.weather is None else s.weather.rows())
 
 

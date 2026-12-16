@@ -267,7 +267,16 @@ python -m clusterduck myrocket.ork --weather advanced --weather-source ensemble 
   `fog` (Redwick), `bishopscourt`, `gortin`, `nwr` (Out Rawcliffe), `larf`
   (Heckington) or `mach` (Machrihanish); *Choose…* beside *Launch site*
   in Set up opens the same list, to search, add to and change; `--site` takes
-  your own sites too, by the short name `--help` gives. Some of these points
+  your own sites too, by the short name `--help` gives. Your sites and changes
+  to the list are kept in `sites.txt` in the settings folder
+  (`%APPDATA%\ClusterDuck`, or `~/.config/ClusterDuck`), plain text that can be
+  read and changed by hand as well.
+* The same window has a **Community list** of sites that other users have shared
+  ([ClusterDuck-Sites](https://github.com/GeneralScotch/ClusterDuck-Sites)):
+  search it, add a site to your own list, or press **Share…** to send one of yours.
+  Uploading signs you in to GitHub with a short code; the sign-in is not saved. Shared
+  sites are approved by the maintainer but not measured, so check them yourself.
+  Some of these points
   are a postcode or village, so near the field but not on it. The site is not
   part of the weather: it applies to every model, placing the landing map, the 3D
   ground and OhDuck's maps, so `--weather basic --site sara` flies a single wind at

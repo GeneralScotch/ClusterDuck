@@ -1,10 +1,14 @@
 """The launch sites to choose from: the UK club fields that come with ClusterDuck, and the ones
 the user has added, changed or deleted.
 
-weatherdata.SITES stays as it is. What the user does to the list is kept in sites.json in their
+weatherdata.SITES stays as it is. What the user does to the list is kept in sites.txt in their
 settings folder: their own sites, their versions of built-in ones, and which built-in ones they
-have deleted. The window, the command line and the search pack all read the list from here.
-Launch pad positions and aerial pictures (siteimage.py) go with the built-in positions only.
+have deleted. It is plain text, to be read and changed by hand as well as by the window. The
+window, the command line and the search pack all read the list from here. Launch pad positions
+and aerial pictures (siteimage.py) go with the built-in positions only.
+
+Until 15 December 2026 the list was kept in sites.json. Such a file is copied into sites.txt the
+first time the list is read, and kept as sites.json.old.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import os
 import re
 import shutil
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import gridref, safety, siteimage, terrain
 from .siteimage import MATCH
@@ -31,6 +35,26 @@ NOTES = {"ears": "The club's own map point for the field.",
 # what the lists say in place of a site, so no site may be called it
 RESERVED = ("The design's site", "Typed under Launch", "As in Set up")
 
+# sites.txt: a [short name] line starts each site, then "field = value" lines. The deleted
+# built-in sites are listed under DELETED, which cannot be a short name as it has spaces.
+DELETED = "deleted club fields"
+FIELDS = ("name", "latitude", "longitude", "note", "community")
+# "key version mark [padN]": the community list's entry a site was got from (community_sites.py)
+PROVENANCE = re.compile(r"[a-z0-9][a-z0-9-]* \d{1,6} [0-9a-f]{10}( pad[1-9])?")
+HEADER = (
+    "# ClusterDuck's launch sites: the ones you have added, your changes to the club fields that",
+    "# come with ClusterDuck, and the club fields you have deleted. The Launch site window keeps",
+    "# this file up to date, and it can be changed by hand too.",
+    "#",
+    "# Each site starts with its short name in square brackets, the name --site takes: lower case",
+    "# letters, digits and hyphens. Below it go its name, its latitude and longitude in decimal",
+    "# degrees (north and east are positive), and a note, which may be left empty. The short names",
+    f"# of club fields taken off the list go under [{DELETED}], one a line. Lines that start",
+    "# with # are passed over.",
+    "#",
+    "# A site got from the community list has a \"community\" line too, which ClusterDuck uses to say",
+    "# when the list's copy changes. Delete that line to make the site wholly your own.")
+
 
 @dataclass(frozen=True)
 class Site:
@@ -39,6 +63,7 @@ class Site:
     latitude: float
     longitude: float
     note: str = ""
+    community: str = ""     # where it came from, if from the community list
 
     @property
     def position(self):
@@ -60,21 +85,79 @@ def _built_in(key):
 
 
 def _path():
-    return os.path.join(safety.config_folder(), "sites.json")
+    return os.path.join(safety.config_folder(), "sites.txt")
 
 
 def _site(key, values):
     """A site from the file, or None if it is not one."""
     try:
         name, note = values["name"], values.get("note", "")
-        latitude, longitude = float(values["lat"]), float(values["lon"])
+        community = values.get("community", "")
+        latitude, longitude = float(values["latitude"]), float(values["longitude"])
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         return None
     if not (isinstance(name, str) and name.strip() and isinstance(note, str)
-            and re.fullmatch(r"[a-z0-9][a-z0-9-]*", key)
+            and isinstance(key, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", key)
             and -90 <= latitude <= 90 and -180 <= longitude <= 180):
         return None
-    return Site(key, " ".join(name.split()), latitude, longitude, note)
+    if not (isinstance(community, str) and PROVENANCE.fullmatch(community)):
+        community = ""
+    return Site(key, " ".join(name.split()), latitude, longitude, " ".join(note.split()),
+                community)
+
+
+def _parse(text):
+    """(the user's sites by short name, deleted built-in short names, whether every line made
+    sense) from the text of sites.txt."""
+    sound, sections, deleted = True, [], []
+    fields = None  # the site being read, deleted under its heading, None before any heading
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            heading = " ".join(line[1:-1].split()).lower()
+            if heading == DELETED:
+                fields = deleted
+            else:
+                fields = {}
+                sections.append((heading, fields))
+        elif fields is deleted:
+            deleted.extend(line.replace(",", " ").lower().split())
+        elif fields is None:
+            sound = False
+        else:
+            field, equals, value = line.partition("=")
+            field = field.strip().lower()
+            if not equals or field not in FIELDS or field in fields:
+                sound = False
+            else:
+                fields[field] = value.strip()
+    mine = {}
+    for key, values in sections:
+        site = _site(key, values)
+        if site is None or key in mine or values.get("community", "") != site.community:
+            sound = False
+        if site:
+            mine[key] = site
+    return mine, {key for key in deleted if key in SITES}, sound
+
+
+def _text(mine, hidden):
+    """sites.txt for these: the changed club fields in their order, then the user's by name."""
+    order = [key for key in SITES if key in mine]
+    order += sorted((key for key in mine if key not in SITES),
+                    key=lambda key: (mine[key].name.casefold(), key))
+    lines = list(HEADER)
+    for key in order:
+        s = mine[key]
+        lines += ["", f"[{key}]", f"name = {s.name}", f"latitude = {s.latitude!r}",
+                  f"longitude = {s.longitude!r}", f"note = {s.note}".rstrip()]
+        if s.community:
+            lines.append(f"community = {s.community}")
+    if hidden:
+        lines += ["", f"[{DELETED}]", *sorted(hidden)]
+    return "\n".join(lines) + "\n"
 
 
 _kept = None  # (path, time changed, size) and what was read then: the list is asked for often
@@ -87,25 +170,54 @@ def _read():
     try:
         stat = os.stat(path)
     except OSError:
-        return {}, set(), True
+        return _from_json()
     stamp = (path, stat.st_mtime_ns, stat.st_size)
     if _kept is None or _kept[0] != stamp:
-        mine, hidden, sound = {}, set(), True
         try:
-            with open(path, encoding="utf-8-sig") as handle:
-                values = json.load(handle)
-            for key, item in values["sites"].items():
-                site = _site(key, item)
-                if site:
-                    mine[key] = site
-                else:
-                    sound = False
-            hidden = {key for key in values.get("hidden", []) if key in SITES}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            sound = False
+            with open(path, "rb") as handle:
+                data = handle.read()
+            try:
+                mine, hidden, sound = _parse(data.decode("utf-8-sig"))
+            except UnicodeDecodeError:  # saved in the old Windows code page by an editor
+                mine, hidden, _ = _parse(data.decode("cp1252", errors="replace"))
+                sound = False  # so the file as it was is kept aside when the list is next saved
+        except OSError:
+            mine, hidden, sound = {}, set(), False
         _kept = stamp, (mine, hidden, sound)
     mine, hidden, sound = _kept[1]
     return dict(mine), set(hidden), sound
+
+
+def _from_json():
+    """The list as kept before sites.txt, from sites.json, which is then copied into sites.txt
+    and kept as sites.json.old. Nothing if there is no sites.json."""
+    old = os.path.join(safety.config_folder(), "sites.json")
+    if not os.path.isfile(old):
+        return {}, set(), True
+    mine, hidden, sound = {}, set(), True
+    try:
+        with open(old, encoding="utf-8-sig") as handle:
+            values = json.load(handle)
+        for key, item in values["sites"].items():
+            try:
+                item = {"name": item["name"], "latitude": item["lat"], "longitude": item["lon"],
+                        "note": item.get("note", "")}
+            except (KeyError, TypeError, AttributeError):
+                item = {}
+            site = _site(key, item)
+            if site:
+                mine[key] = site
+            else:
+                sound = False
+        hidden = {key for key in values.get("hidden", []) if key in SITES}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        sound = False
+    try:
+        _write(mine, hidden)
+        os.replace(old, old + ".old")
+    except OSError:  # the folder cannot be written: read the old file again next time
+        return mine, hidden, sound
+    return _read()
 
 
 def _write(mine, hidden):
@@ -113,13 +225,10 @@ def _write(mine, hidden):
     global _kept
     path = _path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if not _read()[2]:  # keep what could not be read, in case it was edited by hand
-        shutil.copyfile(path, path + ".unreadable")
-    values = {"sites": {key: {"name": s.name, "lat": s.latitude, "lon": s.longitude,
-                              "note": s.note} for key, s in mine.items()},
-              "hidden": sorted(hidden)}
+    if os.path.lexists(path) and not _read()[2]:  # keep what could not be read, in case it was
+        shutil.copyfile(path, path + ".unreadable")  # edited by hand
     with open(path + ".new", "w", encoding="utf-8") as handle:
-        json.dump(values, handle, indent=1, ensure_ascii=False)
+        handle.write(_text(mine, hidden))
     os.replace(path + ".new", path)
     _kept = None
 
@@ -138,7 +247,7 @@ def sites():
             name, n = f"{site.name} ({n})", n + 1
         taken.add(name.casefold())
         if name != site.name:
-            out[i] = Site(site.key, name, *site.position, site.note)
+            out[i] = replace(site, name=name)
     return out
 
 
@@ -218,7 +327,9 @@ def check(name, where, note="", key=None):
     same = next((s for s in others if _same(s.position, (latitude, longitude))), None)
     if same:
         raise ValueError(f"'{same.name}' is already at that position.")
-    return Site(key or _new_key(name), name, latitude, longitude, note)
+    old = next((s for s in sites() if key and s.key == key), None)
+    return Site(key or _new_key(name), name, latitude, longitude, note,
+                old.community if old else "")
 
 
 def _new_key(name):

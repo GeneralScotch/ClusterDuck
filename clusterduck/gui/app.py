@@ -23,10 +23,15 @@ from .setup_space import SetupSpace
 from .theme import px
 from .tooltip import attach
 from .view_tab import ViewTab
+from .community_view import DetailsDialog, UpdatesDialog
+from .share_dialog import SentDialog, ShareDialog, SignInDialog
 from .site_dialog import SiteDialog, SiteEditor
 from .weather_dialog import WeatherDialog
 
 ASSETS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets"))
+
+
+SHARING_WINDOWS = (DetailsDialog, UpdatesDialog, ShareDialog, SignInDialog, SentDialog)
 
 
 class App(tk.Tk):
@@ -205,6 +210,9 @@ class App(tk.Tk):
         grab = self.grab_current()
         if isinstance(grab, WeatherDialog):
             return "weather"
+        if isinstance(grab, SHARING_WINDOWS) or (isinstance(grab, SiteDialog)
+                                                 and grab.view.get() == "community"):
+            return "sharing"
         if isinstance(grab, (SiteDialog, SiteEditor)):
             return "simulate"
         space = self.spaces.select()

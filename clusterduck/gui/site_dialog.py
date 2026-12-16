@@ -10,8 +10,10 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from .. import gridref, helptext, sites_store
-from . import theme
+from .. import community_sites, gridref, helptext, sites_store
+from . import dialogs, share_dialog, theme
+from .community_view import CommunityView, UpdatesDialog
+from .dialogs import place
 from .theme import M, S, XS, px
 from .tooltip import attach
 from .widgets import Table
@@ -20,15 +22,6 @@ HEADINGS = ("Site", "Latitude", "Longitude", "Grid ref", "Note")
 WIDTHS = (250, 80, 80, 110, 280)
 POSITION_HINT = "Latitude and longitude, such as 55.7266, -4.8116, or a grid reference, such as " \
                 "NS 235 517."
-
-
-def place(window, parent):
-    """Put a window over the one it belongs to."""
-    window.update_idletasks()
-    top = parent.winfo_toplevel()
-    x = top.winfo_rootx() + (top.winfo_width() - window.winfo_reqwidth()) // 2
-    y = top.winfo_rooty() + (top.winfo_height() - window.winfo_reqheight()) // 3
-    window.geometry(f"+{max(x, 0)}+{max(y, 0)}")
 
 
 class SiteDialog(tk.Toplevel):
@@ -44,10 +37,37 @@ class SiteDialog(tk.Toplevel):
         self.title("Launch site")
         self.transient(parent.winfo_toplevel())
         self.minsize(px(self, 620), px(self, 340))
-        body = ttk.Frame(self, padding=px(self, M))
-        body.pack(fill="both", expand=True)
+        self.on_help = on_help
+        self.listing = community_sites.kept()     # for the changes to sites got from it
+        outer = ttk.Frame(self, padding=px(self, M))
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
+
+        row = ttk.Frame(outer)
+        row.grid(row=0, column=0, sticky="w", pady=(0, px(self, S)))
+        self.view = tk.StringVar(value="mine")
+        for text, value, key in (("My sites", "mine", "site_view_mine"),
+                                 ("Community list", "community", "site_view_community")):
+            button = ttk.Radiobutton(row, text=text, value=value, variable=self.view,
+                                     command=self.switch)
+            button.pack(side="left", padx=(0, px(self, M)))
+            attach(helptext.SETTINGS[key], button)
+        self.community = None       # made when first shown, so that nothing is fetched before
+
+        body = self.mine = ttk.Frame(outer)
+        body.grid(row=1, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
         body.rowconfigure(1, weight=1)
+        self.outer = outer
+
+        self.update_line = ttk.Frame(outer)
+        self.update_text = ttk.Label(self.update_line, style="Muted.TLabel")
+        self.update_text.pack(side="left")
+        button = ttk.Button(self.update_line, text="Update…", style="Inline.TButton",
+                            command=self.update_sites)
+        button.pack(side="left", padx=(px(self, S), 0))
+        attach(helptext.SETTINGS["site_update"], button)
 
         row = ttk.Frame(body)
         row.grid(row=0, column=0, sticky="ew", pady=(0, px(self, S)))
@@ -75,10 +95,14 @@ class SiteDialog(tk.Toplevel):
         self.edit_button = ttk.Button(row, text="Edit…", command=self.edit)
         self.delete_button = ttk.Button(row, text="Delete", command=self.delete)
         self.restore_button = ttk.Button(row, text="Restore built-in sites", command=self.restore)
+        self.share_button = ttk.Button(row, text="Share…", command=self.share)
+        self.sent_button = ttk.Button(row, text="Shared sites…", command=self.shared_sites)
         for i, (button, key) in enumerate(((self.add_button, "site_add"),
                                            (self.edit_button, "site_edit"),
                                            (self.delete_button, "site_delete"),
-                                           (self.restore_button, "site_restore"))):
+                                           (self.restore_button, "site_restore"),
+                                           (self.share_button, "site_share"),
+                                           (self.sent_button, "site_shared"))):
             button.pack(side="left", padx=(px(self, S) if i else 0, 0))
             attach(helptext.SETTINGS[key], button)
         ttk.Button(row, text="Close", command=self.destroy).pack(side="right")
@@ -94,6 +118,7 @@ class SiteDialog(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
         self.query.trace_add("write", lambda *a: self.fill())
         self.fill(current)
+        self.show_updates()
         self.search_box.focus_set()
         theme.repaint(self)
         theme.dress(self)
@@ -126,6 +151,9 @@ class SiteDialog(tk.Toplevel):
     @staticmethod
     def _note(site):
         kind = "Built in, changed" if site.changed else "Built in" if site.built_in else ""
+        if community_sites.provenance(site):
+            kind = "From the community list" + (", changed by you"
+                                                if community_sites.edited(site) else "")
         return ". ".join(filter(None, (kind, site.note)))
 
     def chosen(self):
@@ -150,6 +178,86 @@ class SiteDialog(tk.Toplevel):
         for button in (self.edit_button, self.delete_button):
             button.state(["!disabled" if self.site() else "disabled"])
         self.restore_button.state(["!disabled" if sites_store.altered() else "disabled"])
+        site = self.site()
+        self.share_button.state(["!disabled" if site and share_dialog.shareable(site)
+                                 else "disabled"])
+
+    # --- the community list ---------------------------------------------------
+
+    def switch(self):
+        """Show the list the radio buttons say."""
+        if self.view.get() == "community":
+            if self.community is None:
+                show_help = getattr(self._root(), "show_help", None)
+                self.community = CommunityView(
+                    self.outer, self.added, self.destroy,
+                    (lambda: show_help("sharing")) if show_help else None)
+                self.community.bind("<<ListChanged>>", lambda e: self._list_changed())
+                theme.repaint(self)
+            self.mine.grid_remove()
+            self.community.grid(row=1, column=0, sticky="nsew")
+            self.community.start()
+        else:
+            if self.community is not None:
+                self.community.grid_remove()
+            self.mine.grid()
+            self.fill()
+            self.search_box.focus_set()
+
+    def _list_changed(self):
+        self.listing = self.community.listing
+        self.show_updates()
+
+    def added(self, name):
+        """Show a site just got from the community list, among one's own."""
+        self.view.set("mine")
+        self.query.set("")
+        self.switch()
+        self.fill(name)
+        self.show_updates()
+
+    def show_updates(self):
+        count = len(community_sites.updates(self.listing)) if self.listing else 0
+        if count:
+            self.update_text.configure(
+                text=f"{count} of your sites from the community list "
+                     f"{'has' if count == 1 else 'have'} changed there.")
+            self.update_line.grid(row=2, column=0, sticky="w", pady=(px(self, S), 0))
+        else:
+            self.update_line.grid_remove()
+
+    def update_sites(self):
+        if not self.listing:
+            return
+        window = UpdatesDialog(self, self.listing)
+        dialogs.modal(window)
+        if window.changed:
+            self.fill()
+        self.show_updates()
+
+    def share(self):
+        site = self.site()
+        if site is None or not share_dialog.shareable(site):
+            return
+        wanted = community_sites.provenance(site) or site.built_in
+        if wanted and share_dialog.listed_entry(site, self.listing) is None:
+            # it may be a change to a listed site: the list is needed to say which
+            self.share_button.state(["disabled"])
+            dialogs.run(self, community_sites.fetch, lambda o, v: self._share(site, o, v))
+        else:
+            self._open_share(site)
+
+    def _share(self, site, outcome, value):
+        if outcome == "done":
+            self.listing = value
+        self._update()
+        self._open_share(site)
+
+    def _open_share(self, site):
+        dialogs.modal(share_dialog.ShareDialog(self, site, self.listing))
+
+    def shared_sites(self):
+        dialogs.modal(share_dialog.SentDialog(self))
 
     # --- what the buttons do -------------------------------------------------
 

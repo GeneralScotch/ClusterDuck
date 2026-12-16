@@ -35,6 +35,8 @@ In the launch site window:
 
 Changes are kept as you make them, on this computer, for every design. If you change the site in use, the next run uses the changed one.
 
+**Community list** at the top of the window searches the sites other ClusterDuck users have shared, and **Share…** sends one of yours: see [Sharing launch sites](help:sharing).
+
 The site places the landing map (over the pad's aerial picture where there is one), the ground in the [3D view](help:view) and the maps of [OhDuck](help:ohduck), and Advanced weather is fetched for it. A design still at OpenRocket's default site in Florida counts as having no site until you pick one. *Site altitude* stays a box of its own.
 
 ## What the settings do

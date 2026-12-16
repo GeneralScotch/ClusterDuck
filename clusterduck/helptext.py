@@ -21,6 +21,7 @@ TOPICS = (
     ("design", "Set up: the design"),
     ("simulate", "Set up: the settings"),
     ("weather", "Weather"),
+    ("sharing", "Sharing launch sites"),
     ("reports", "Results and charts"),
     ("view", "The 3D view"),
     ("review", "Review a flight"),
@@ -184,6 +185,41 @@ SETTINGS = {
                   "east positive) or an OS or Irish grid reference. A grid reference gives the "
                   "middle of its square, so use 8 figures or more to be within 10 m.",
     "site_note": "Anything worth remembering about the site. The search looks here too.",
+    "site_view_mine": "Your own list of launch sites, kept on this computer.",
+    "site_view_community": "Sites that other ClusterDuck users have shared, fetched from GitHub. "
+                           "Nothing is sent when you search it.",
+    "site_share": "Send the selected site to the community list. A site as it came with "
+                  "ClusterDuck, or as you added it from the list, has nothing of yours to send.",
+    "site_shared": "The sites uploaded from this computer, and whether they have been approved.",
+    "site_update": "See what has changed in the community list for sites you added from it.",
+    "community_search": "Shows the sites with every word typed here in their name, club, note "
+                        "or country.",
+    "community_country": "Show the sites of one country only, by its two-letter code.",
+    "community_near": "A position, a grid reference or the name of one of your sites: the list "
+                      "is then in order of distance from it.",
+    "community_within": "With a place under Near, leave out the sites further off than this.",
+    "community_add": "See everything the list says about the selected site, and add it to yours.",
+    "community_refresh": "Fetch the newest list now. It is fetched by itself when it is a day old.",
+    "community_pad": "Which position to fly from: the site's own point, or a launch pad listed "
+                     "for it.",
+    "share_site_key": "The short name of the listed site that this changes.",
+    "share_action": "Change the details, or say that the site is no longer used.",
+    "share_site_name": "What the site is called in the list. Up to 80 characters.",
+    "share_latitude": "Decimal degrees, north positive.",
+    "share_longitude": "Decimal degrees, east positive (west of Greenwich is negative).",
+    "share_country": "The country's two-letter code, such as GB, IE or US.",
+    "share_note": "Anything a visitor should know. Do not put phone numbers or gate codes in it.",
+    "share_club": "The club that flies there, if one does.",
+    "share_website": "The club's or site's public web page, starting https://.",
+    "share_ceiling_ft": "The height, in feet, that flights may reach there, if it has a limit.",
+    "share_pads": "Exact launch pad positions, one a line as latitude, longitude, within 5 km "
+                  "of the site.",
+    "share_reason": "Why it should change, for whoever approves it.",
+    "share_upload": "Sign in to GitHub with a short code and send this from ClusterDuck.",
+    "share_browser": "Open the same form on GitHub with these details filled in.",
+    "share_copy": "Copy the text, to send another way if you have no GitHub account.",
+    "share_sign_out": "Forget the GitHub sign-in now. It is forgotten anyway when ClusterDuck "
+                      "closes.",
     "lat": "The latitude of the launch site in degrees, north positive. Picking a site under "
            "Essentials fills this in. Blank means the design's, but a design still at "
            "OpenRocket's default site in Florida has none.",
